@@ -1,0 +1,272 @@
+"""Commandoregelinterface van Auritab."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+from auritab import __version__
+from auritab.doctor import run_doctor
+from auritab.errors import AuritabError
+from auritab.export.midi import write_midi
+from auritab.export.musicxml import write_musicxml
+from auritab.model.score import Score, validate_score
+from auritab.pipeline import TranscribeOptions, transcribe
+from auritab.util.tuning import parse_tuning
+
+EXIT_CODES = {
+    "E_INPUT": 2,
+    "E_TUNING": 2,
+    "E_ARG": 2,
+    "E_TIME": 2,
+    "E_TOO_SHORT": 2,
+    "E_FFMPEG": 3,
+    "E_MODEL": 3,
+    "E_NOT_IMPLEMENTED": 4,
+}
+VALID_DENOMINATORS = (1, 2, 4, 8, 16, 32)
+VALID_FORMATS = ("json", "musicxml", "midi")
+
+
+def _exit_code(error: AuritabError) -> int:
+    return EXIT_CODES.get(error.code, 1)
+
+
+def _parse_bpm(value: str) -> float | None:
+    text = str(value).strip().lower()
+    if text in ("auto", "", "none"):
+        return None
+    try:
+        bpm = float(text)
+    except ValueError as exc:
+        raise AuritabError("E_ARG", f"Ongeldig tempo {value!r}; gebruik 'auto' of een getal.") from exc
+    if not 20.0 <= bpm <= 400.0:
+        raise AuritabError("E_ARG", "Tempo moet tussen 20 en 400 BPM liggen.")
+    return bpm
+
+
+def _parse_time_signature(value: str) -> tuple[int, int]:
+    try:
+        num_text, den_text = value.replace(" ", "").split("/")
+        num, den = int(num_text), int(den_text)
+    except Exception as exc:
+        raise AuritabError("E_TIME", f"Ongeldige maatsoort {value!r}; gebruik bijv. 4/4.") from exc
+    if not 1 <= num <= 32 or den not in VALID_DENOMINATORS:
+        raise AuritabError("E_TIME", f"Ongeldige maatsoort {value!r}.")
+    return num, den
+
+
+def _parse_formats(value: str) -> list[str]:
+    formats = [f.strip().lower() for f in value.split(",") if f.strip()]
+    unknown = [f for f in formats if f not in VALID_FORMATS]
+    if unknown or not formats:
+        raise AuritabError(
+            "E_ARG", f"Onbekend exportformaat {unknown or value!r}; kies uit {', '.join(VALID_FORMATS)}."
+        )
+    return formats
+
+
+def _validate_options(options: TranscribeOptions) -> None:
+    if not 0 <= options.capo <= 24:
+        raise AuritabError("E_ARG", "Capo moet tussen 0 en 24 liggen.")
+    if not 0 <= options.max_fret <= 24:
+        raise AuritabError("E_ARG", "Maximale fret moet tussen 0 en 24 liggen.")
+    if not 1 <= options.max_span <= 8:
+        raise AuritabError("E_ARG", "Maximale fretspanne moet tussen 1 en 8 liggen.")
+    if not 0.0 <= options.min_amplitude <= 1.0:
+        raise AuritabError("E_ARG", "Minimale amplitude moet tussen 0 en 1 liggen.")
+    if not 0.0 <= options.onset_threshold <= 1.0:
+        raise AuritabError("E_ARG", "Onset-drempel moet tussen 0 en 1 liggen.")
+    if not 0.0 <= options.frame_threshold <= 1.0:
+        raise AuritabError("E_ARG", "Frame-drempel moet tussen 0 en 1 liggen.")
+    if options.minimum_note_length_ms <= 0:
+        raise AuritabError("E_ARG", "Minimale nootlengte moet groter dan 0 zijn.")
+
+
+def _cmd_transcribe(args: argparse.Namespace) -> int:
+    ndjson = args.progress == "ndjson"
+    source = Path(args.input)
+    out_dir = Path(args.out_dir) if args.out_dir else source.parent
+
+    def progress(stage: str, pct: float, message: str) -> None:
+        if ndjson:
+            print(
+                json.dumps(
+                    {"type": "progress", "stage": stage, "pct": round(pct, 3), "message": message},
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+
+    try:
+        options = TranscribeOptions(
+            tuning=parse_tuning(args.tuning),
+            capo=args.capo,
+            bpm=_parse_bpm(args.bpm),
+            time_signature=_parse_time_signature(args.time),
+            separate=bool(args.separate),
+            min_amplitude=args.min_amplitude,
+            max_fret=args.max_fret,
+            max_span=args.max_span,
+            title=args.title,
+            workdir=Path(args.workdir) if args.workdir else None,
+            onset_threshold=args.onset_threshold,
+            frame_threshold=args.frame_threshold,
+            minimum_note_length_ms=args.min_note_ms,
+        )
+        _validate_options(options)
+        formats = _parse_formats(args.format)
+        result = transcribe(source, options, progress=progress)
+    except AuritabError as error:
+        if ndjson:
+            print(
+                json.dumps(
+                    {"type": "error", "code": error.code, "message": error.message},
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            return _exit_code(error)
+        raise
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = args.name or source.stem
+    written: dict[str, str] = {}
+
+    if "json" in formats:
+        path = out_dir / f"{stem}.atab.json"
+        result.score.save(path)
+        written["json"] = str(path)
+    if "musicxml" in formats:
+        path = out_dir / f"{stem}.musicxml"
+        write_musicxml(result.score, path)
+        written["musicxml"] = str(path)
+    if "midi" in formats:
+        path = out_dir / f"{stem}.mid"
+        write_midi(result.score, path)
+        written["midi"] = str(path)
+
+    if options.workdir is None and Path(result.workdir).exists():
+        shutil.rmtree(result.workdir, ignore_errors=True)
+
+    score = result.score
+    summary: dict[str, Any] = {
+        "type": "result",
+        "schema": "auritab.score/1",
+        "title": score.title,
+        "notes": score.n_notes,
+        "events": result.events,
+        "measures": len(score.measures),
+        "tempo": score.tempo,
+        "tempo_estimated": result.tempo_estimated,
+        "time_signature": list(score.time_signature),
+        "warnings": len(result.warnings),
+        "files": written,
+    }
+    if ndjson:
+        print(json.dumps(summary, ensure_ascii=False), flush=True)
+    else:
+        print(f"Auritab {__version__} - {score.title}")
+        print(f"  noten          : {score.n_notes}")
+        print(
+            f"  tempo          : {score.tempo:g} BPM"
+            + (" (geschat)" if result.tempo_estimated else "")
+        )
+        print(f"  maatsoort      : {score.time_signature[0]}/{score.time_signature[1]}")
+        print(f"  maten          : {len(score.measures)}")
+        print(f"  waarschuwingen : {len(result.warnings)}")
+        for kind, path_text in written.items():
+            print(f"  {kind:<14} : {path_text}")
+        for warning in result.warnings[:10]:
+            print(f"  ! {warning.get('message', warning)}", file=sys.stderr)
+        if len(result.warnings) > 10:
+            print(f"  ! ... en nog {len(result.warnings) - 10} waarschuwingen", file=sys.stderr)
+    return 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    score = Score.load(Path(args.score))
+    validate_score(score)
+    out = Path(args.out)
+    if args.format == "musicxml":
+        write_musicxml(score, out)
+    elif args.format == "midi":
+        write_midi(score, out)
+    else:  # pragma: no cover - argparse beperkt de keuzes
+        raise AuritabError("E_ARG", f"Onbekend exportformaat {args.format!r}.")
+    print(f"Geschreven: {out}")
+    return 0
+
+
+def _cmd_doctor(_args: argparse.Namespace) -> int:
+    ok, checks = run_doctor()
+    for check in checks:
+        status = "OK  " if check.ok else ("FAIL" if check.critical else "WARN")
+        print(f"[{status}] {check.name:<16} {check.detail}")
+    print("Omgeving in orde." if ok else "Omgeving NIET in orde - zie FAIL-regels.")
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="auritab",
+        description="Auritab - AI-gestuurde gitaartranscriptie: audio in, bewerkbaar tab eruit.",
+    )
+    parser.add_argument("--version", action="version", version=f"auritab {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    t = sub.add_parser("transcribe", help="Audio transcriberen naar tab (JSON/MusicXML/MIDI).")
+    t.add_argument("input", help="Audiobestand (wav, mp3, flac, m4a, ogg, mp4, ...)")
+    t.add_argument("--out-dir", help="Map voor uitvoerbestanden (standaard: map van de invoer)")
+    t.add_argument(
+        "--format",
+        default="json,musicxml,midi",
+        help="Kommagescheiden exportformaten: json, musicxml, midi (standaard: alle drie)",
+    )
+    t.add_argument("--tuning", default="eadgbe", help="Stemming: preset of 'E2,A2,D3,G3,B3,E4'")
+    t.add_argument("--capo", type=int, default=0, help="Capo-fret (0 = geen capo)")
+    t.add_argument("--bpm", default="auto", help="Tempo in BPM of 'auto' (standaard)")
+    t.add_argument("--time", default="4/4", help="Maatsoort, bijv. 4/4 of 3/4")
+    t.add_argument("--title", default=None, help="Titel voor de score")
+    t.add_argument("--name", default=None, help="Bestandsnaam zonder extensie (standaard: invoernaam)")
+    t.add_argument("--separate", action="store_true", help="Gitaar uit mix isoleren (fase M2; nog niet beschikbaar)")
+    t.add_argument("--min-amplitude", type=float, default=0.10, help="Minimale nootamplitude (0-1)")
+    t.add_argument("--max-fret", type=int, default=22, help="Hoogste fret op de hals")
+    t.add_argument("--max-span", type=int, default=4, help="Maximale fretspanne per greep")
+    t.add_argument("--onset-threshold", type=float, default=0.5, help="Basic Pitch onset-drempel")
+    t.add_argument("--frame-threshold", type=float, default=0.3, help="Basic Pitch frame-drempel")
+    t.add_argument("--min-note-ms", type=float, default=127.7, help="Minimale nootlengte in ms")
+    t.add_argument("--progress", choices=["ndjson"], default=None, help="Machineleesbare voortgang op stdout")
+    t.add_argument("--workdir", default=None, help="Werkmap voor tussenbestanden (blijft bewaard)")
+    t.set_defaults(func=_cmd_transcribe)
+
+    e = sub.add_parser("export", help="Bestaande score-JSON omzetten naar MusicXML of MIDI.")
+    e.add_argument("score", help="Pad naar een .atab.json-bestand")
+    e.add_argument("--format", required=True, choices=["musicxml", "midi"], help="Uitvoerformaat")
+    e.add_argument("--out", required=True, help="Pad van het uitvoerbestand")
+    e.set_defaults(func=_cmd_export)
+
+    d = sub.add_parser("doctor", help="Controleer de omgeving (Python, ffmpeg, modellen).")
+    d.set_defaults(func=_cmd_doctor)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except AuritabError as error:
+        print(f"error[{error.code}]: {error.message}", file=sys.stderr)
+        return _exit_code(error)
+    except KeyboardInterrupt:  # pragma: no cover
+        print("Afgebroken.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
