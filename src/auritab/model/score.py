@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +35,7 @@ class Note:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Note":
+    def from_dict(cls, data: dict[str, Any]) -> Note:
         return cls(
             string=int(data["string"]),
             fret=int(data["fret"]),
@@ -69,7 +69,7 @@ class Event:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Event":
+    def from_dict(cls, data: dict[str, Any]) -> Event:
         return cls(
             onset=float(data["onset"]),
             duration=float(data["duration"]),
@@ -88,7 +88,7 @@ class Measure:
         return {"index": self.index, "beats": [b.to_dict() for b in self.beats]}
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Measure":
+    def from_dict(cls, data: dict[str, Any]) -> Measure:
         return cls(
             index=int(data["index"]),
             beats=[Event.from_dict(b) for b in data["beats"]],
@@ -105,7 +105,7 @@ class Score:
     source: str = ""
     measures: list[Measure] = field(default_factory=list)
     warnings: list[dict[str, Any]] = field(default_factory=list)
-    created: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     # --- afgeleiden -----------------------------------------------------
 
@@ -139,7 +139,7 @@ class Score:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Score":
+    def from_dict(cls, data: dict[str, Any]) -> Score:
         if data.get("schema") != SCHEMA_ID:
             raise AuritabError(
                 "E_SCORE",
@@ -163,7 +163,7 @@ class Score:
         return json.dumps(self.to_dict(), indent=indent, ensure_ascii=False)
 
     @classmethod
-    def from_json(cls, text: str) -> "Score":
+    def from_json(cls, text: str) -> Score:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as exc:
@@ -171,7 +171,7 @@ class Score:
         return cls.from_dict(data)
 
     @classmethod
-    def load(cls, path: Path) -> "Score":
+    def load(cls, path: Path) -> Score:
         path = Path(path)
         if not path.exists():
             raise AuritabError("E_INPUT", f"Scorebestand bestaat niet: {path}")
@@ -206,23 +206,17 @@ def validate_score(score: Score) -> None:
                     f"Maat {measure.index + 1}: onset {beat.onset} valt buiten de maat.",
                 )
             if beat.duration <= 0:
-                raise AuritabError(
-                    "E_SCORE", f"Maat {measure.index + 1}: nootduur moet positief zijn."
-                )
+                raise AuritabError("E_SCORE", f"Maat {measure.index + 1}: nootduur moet positief zijn.")
             if beat.onset + beat.duration > per_measure + _EPS:
                 raise AuritabError(
                     "E_SCORE",
                     f"Maat {measure.index + 1}: noot loopt voorbij het maateinde.",
                 )
             if beat.onset < previous_end - _EPS:
-                raise AuritabError(
-                    "E_SCORE", f"Maat {measure.index + 1}: overlappende noten."
-                )
+                raise AuritabError("E_SCORE", f"Maat {measure.index + 1}: overlappende noten.")
             previous_end = beat.onset + beat.duration
             if not beat.notes:
-                raise AuritabError(
-                    "E_SCORE", f"Maat {measure.index + 1}: lege beat zonder noten."
-                )
+                raise AuritabError("E_SCORE", f"Maat {measure.index + 1}: lege beat zonder noten.")
             for note in beat.notes:
                 if not 0 <= note.string < n_strings:
                     raise AuritabError(

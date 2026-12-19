@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 
 import numpy as np
@@ -31,14 +30,14 @@ def pluck(
     ruisaanslag laat Basic Pitch spooknoten in de boventonen horen.
     """
     freq = midi_to_hz(midi)
-    period = max(2, int(round(sample_rate / freq)))
-    passes = max(1, int(round(softness * sample_rate / 22050)))
+    period = max(2, round(sample_rate / freq))
+    passes = max(1, round(softness * sample_rate / 22050))
     rng = np.random.default_rng(seed + int(midi))
     buf = rng.uniform(-1.0, 1.0, period)
     for _ in range(passes):
         buf = np.convolve(buf, [0.5, 0.5], mode="same")
 
-    n_out = max(1, int(round(duration_s * sample_rate)))
+    n_out = max(1, round(duration_s * sample_rate))
     out = np.empty(n_out, dtype=np.float64)
     idx = 0
     for i in range(n_out):
@@ -71,13 +70,13 @@ def render_sequence(
     beat_s = 60.0 / bpm
     total_beats = max((start + length for _m, start, length in notes), default=1.0)
     total_s = total_beats * beat_s + tail_silence_s + 0.2
-    audio = np.zeros(int(round((lead_silence_s + total_s) * sample_rate)), dtype=np.float32)
+    audio = np.zeros(round((lead_silence_s + total_s) * sample_rate), dtype=np.float32)
     truth: list[tuple[float, int]] = []
     for midi, start_beat, length_beats in notes:
         start_s = lead_silence_s + start_beat * beat_s
         dur_s = max(0.05, length_beats * beat_s * 1.1)
         tone = pluck(midi, dur_s, sample_rate=sample_rate, seed=1)
-        start = int(round(start_s * sample_rate))
+        start = round(start_s * sample_rate)
         end = min(audio.size, start + tone.size)
         audio[start:end] += tone[: end - start]
         truth.append((start_s, int(midi)))

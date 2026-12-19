@@ -15,9 +15,7 @@ def event(onset_ticks, pitches, dur_ticks=2):
     return EventGroup(
         onset_ticks=onset_ticks,
         dur_ticks=dur_ticks,
-        notes=[
-            RawNote(onset_s=0.0, offset_s=0.5, midi=p, amplitude=0.8) for p in pitches
-        ],
+        notes=[RawNote(onset_s=0.0, offset_s=0.5, midi=p, amplitude=0.8) for p in pitches],
     )
 
 
@@ -136,7 +134,6 @@ def test_unplayable_seven_note_chord_falls_back_with_warning():
 
 def test_unplayable_chord_uses_greedy_fallback_and_keeps_score():
     # Twee noten die alleen op dezelfde snaar passen: geen geldige greep.
-    options = FretOptions(tuning=parse_tuning("E2,A2,D3,G3,B3,E4"), max_span=1)
     groups = [event(0, [40, 52])]
     fretted, warnings = assign(groups, max_span=1)
     # 40 moet snaar 5, 52 kan snaar 3 fret 2 (binnen bereik) -> wel speelbaar.

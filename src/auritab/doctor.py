@@ -44,8 +44,7 @@ def run_doctor() -> tuple[bool, list[Check]]:
         Check(
             "python",
             py_ok,
-            f"{version} ({sys.executable})"
-            + ("" if py_ok else " - gebruik Python 3.11 (bijv. via uv)"),
+            f"{version} ({sys.executable})" + ("" if py_ok else " - gebruik Python 3.11 (bijv. via uv)"),
         )
     )
 

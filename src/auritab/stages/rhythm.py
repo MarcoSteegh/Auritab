@@ -97,7 +97,7 @@ def group_and_quantize(
     by_tick: dict[int, list[RawNote]] = {}
     for cluster in clusters:
         onset = float(np.mean([n.onset_s for n in cluster]))
-        tick = int(round((onset - anchor) / tick_s))
+        tick = round((onset - anchor) / tick_s)
         tick = max(0, tick)
         by_tick.setdefault(tick, []).extend(cluster)
 
@@ -106,7 +106,7 @@ def group_and_quantize(
         cluster = by_tick[tick]
         onset = anchor + tick * tick_s
         end = max(n.offset_s for n in cluster)
-        dur_ticks = max(1, int(round((end - onset) / tick_s)))
+        dur_ticks = max(1, round((end - onset) / tick_s))
         groups.append(EventGroup(onset_ticks=tick, dur_ticks=dur_ticks, notes=cluster))
 
     # Geen overlappende events: knip een noot af bij de volgende onset.
@@ -121,7 +121,7 @@ def group_and_quantize(
 
 def ticks_per_measure(time_signature: tuple[int, int], ticks_per_beat: int = TICKS_PER_BEAT) -> int:
     num, den = time_signature
-    return int(round(num * ticks_per_beat * 4 / den))
+    return round(num * ticks_per_beat * 4 / den)
 
 
 def build_measures(
@@ -136,7 +136,7 @@ def build_measures(
         raise AuritabError("E_RHYTHM", "Ongeldige maatsoort.")
 
     max_end = max((g.onset_ticks + g.dur_ticks for g in groups), default=0)
-    n_measures = max(1, int(math.ceil(max_end / tpm)))
+    n_measures = max(1, math.ceil(max_end / tpm))
     measures = [Measure(index=i) for i in range(n_measures)]
 
     for group in groups:

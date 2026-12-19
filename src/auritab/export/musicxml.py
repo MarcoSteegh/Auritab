@@ -161,8 +161,8 @@ def _add_event(
     cursor: int,
     ticks_per_measure: int,
 ) -> int:
-    onset = int(round(event.onset * DIVISIONS))
-    duration = int(round(event.duration * DIVISIONS))
+    onset = round(event.onset * DIVISIONS)
+    duration = round(event.duration * DIVISIONS)
     onset = max(0, min(onset, ticks_per_measure))
     duration = max(1, min(duration, ticks_per_measure - onset))
 
@@ -214,7 +214,7 @@ def score_to_musicxml(score: Score) -> bytes:
     _sub(midi_instrument, "midi-program", 26)
 
     part = _sub(root, "part", id="P1")
-    ticks_per_measure = int(round(score.beats_per_measure * DIVISIONS))
+    ticks_per_measure = round(score.beats_per_measure * DIVISIONS)
 
     for measure_index, measure_data in enumerate(score.measures):
         measure = _sub(part, "measure", number=str(measure_index + 1))

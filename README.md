@@ -82,12 +82,26 @@ Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
 
 ## Ontwikkelen en testen
 
+Voor Python gebruiken we **Ruff** (lint én formatter in één) in plaats van Prettier/ESLint; die
+laatste twee zijn voor JavaScript/TypeScript. De configuratie staat in `pyproject.toml`.
+
 ```powershell
+# Lint en formattering controleren
+.venv\Scripts\ruff.exe check src tests
+.venv\Scripts\ruff.exe format --check src tests
+
+# Automatisch formatteren (en veilige fixes toepassen)
+.venv\Scripts\ruff.exe format src tests
+.venv\Scripts\ruff.exe check --fix src tests
+
 # Alleen de snelle unit-tests (geen modelinferentie)
 .venv\Scripts\python.exe -m pytest tests/unit
 
 # Alles, inclusief de integratietests met het echte Basic Pitch-model
 .venv\Scripts\python.exe -m pytest
+
+# In één keer: lint + format-controle + volledige testsuite
+.\scripts\check.ps1
 ```
 
 ## Projectstructuur
@@ -99,6 +113,7 @@ src/auritab/        Python-package en CLI
   model/            score-dataclasses, validatie, JSON Schema
   export/           MusicXML en MIDI
 tests/              unit- en integratietests + synth-fixtures
+scripts/check.ps1   lint + format-controle + tests in één keer
 ```
 
 ## Licentie

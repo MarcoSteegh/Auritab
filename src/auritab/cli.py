@@ -172,10 +172,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
     else:
         print(f"Auritab {__version__} - {score.title}")
         print(f"  noten          : {score.n_notes}")
-        print(
-            f"  tempo          : {score.tempo:g} BPM"
-            + (" (geschat)" if result.tempo_estimated else "")
-        )
+        print(f"  tempo          : {score.tempo:g} BPM" + (" (geschat)" if result.tempo_estimated else ""))
         print(f"  maatsoort      : {score.time_signature[0]}/{score.time_signature[1]}")
         print(f"  maten          : {len(score.measures)}")
         print(f"  waarschuwingen : {len(result.warnings)}")
@@ -233,7 +230,11 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("--time", default="4/4", help="Maatsoort, bijv. 4/4 of 3/4")
     t.add_argument("--title", default=None, help="Titel voor de score")
     t.add_argument("--name", default=None, help="Bestandsnaam zonder extensie (standaard: invoernaam)")
-    t.add_argument("--separate", action="store_true", help="Gitaar uit mix isoleren (fase M2; nog niet beschikbaar)")
+    t.add_argument(
+        "--separate",
+        action="store_true",
+        help="Gitaar uit mix isoleren (fase M2; nog niet beschikbaar)",
+    )
     t.add_argument("--min-amplitude", type=float, default=0.10, help="Minimale nootamplitude (0-1)")
     t.add_argument("--max-fret", type=int, default=22, help="Hoogste fret op de hals")
     t.add_argument("--max-span", type=int, default=4, help="Maximale fretspanne per greep")

@@ -26,9 +26,7 @@ def score_to_midi(score: Score) -> mido.MidiFile:
             time=0,
         )
     )
-    track.append(
-        mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(score.tempo), time=0)
-    )
+    track.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(score.tempo), time=0))
     track.append(mido.Message("program_change", program=PROGRAM_ACOUSTIC_GUITAR, channel=0, time=0))
 
     # Doorgebonden noten (tie_start/tie_stop) worden één langere noot.
@@ -39,11 +37,11 @@ def score_to_midi(score: Score) -> mido.MidiFile:
         measure_start = measure.index * beats_per_measure
         for beat in sorted(measure.beats, key=lambda b: b.onset):
             start_beat = measure_start + beat.onset
-            start_tick = int(round(start_beat * TICKS_PER_BEAT))
-            duration_tick = max(1, int(round(beat.duration * TICKS_PER_BEAT)))
+            start_tick = round(start_beat * TICKS_PER_BEAT)
+            duration_tick = max(1, round(beat.duration * TICKS_PER_BEAT))
             end_tick = start_tick + duration_tick
             for note in beat.notes:
-                velocity = max(1, min(127, int(round(note.velocity * 127))))
+                velocity = max(1, min(127, round(note.velocity * 127)))
                 if beat.tie_stop and note.midi in open_ties:
                     entry = open_ties[note.midi]
                     entry[1] = end_tick

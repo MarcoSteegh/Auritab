@@ -108,11 +108,7 @@ def test_musicxml_structure():
     assert text(notes[3].find("type")) == "quarter"
 
     # Totale duur per maat (zonder chord-noten) klopt.
-    total = sum(
-        int(text(n.find("duration")))
-        for n in notes
-        if n.find("chord") is None
-    )
+    total = sum(int(text(n.find("duration"))) for n in notes if n.find("chord") is None)
     assert total == 16
 
 
@@ -151,9 +147,7 @@ def test_musicxml_ties_between_measures_and_inside_note():
     # Noot van 5 zestienden (1,25 kwartnoot) binnen de maat: quarter + 16th met tie.
     score.measures[0].beats = [Event(0.0, 1.25, [Note(string=1, fret=1, midi=60)])]
     # Doorgebonden noot over de maatgrens.
-    score.measures[0].beats.append(
-        Event(3.75, 0.25, [Note(string=0, fret=0, midi=64)], tie_start=True)
-    )
+    score.measures[0].beats.append(Event(3.75, 0.25, [Note(string=0, fret=0, midi=64)], tie_start=True))
     score.measures.append(
         Measure(
             index=1,
@@ -251,7 +245,7 @@ def test_midi_merges_tied_notes_over_measure_boundary():
     messages = absolute_messages(loaded)
     note_ons = [(t, m.note) for t, m in messages if m.type == "note_on"]
     note_offs = [(t, m.note) for t, m in messages if m.type == "note_off"]
-    start = int(round(3.75 * TICKS_PER_BEAT))
+    start = round(3.75 * TICKS_PER_BEAT)
     end = start + TICKS_PER_BEAT  # 0.25 + 0.75 kwartnoot
     assert note_ons == [(start, 60)]
     assert note_offs == [(end, 60)]
@@ -265,6 +259,6 @@ def test_midi_retrigger_same_pitch_at_same_tick_orders_off_before_on():
     ]
     loaded = load_midi(score_to_midi(score))
     messages = absolute_messages(loaded)
-    half = int(round(0.5 * TICKS_PER_BEAT))
+    half = round(0.5 * TICKS_PER_BEAT)
     at_half = [m.type for t, m in messages if t == half]
     assert at_half == ["note_off", "note_on"]

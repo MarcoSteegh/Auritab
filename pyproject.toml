@@ -33,7 +33,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.14",
+]
 
 [project.scripts]
 auritab = "auritab.cli:main"
@@ -47,3 +50,15 @@ addopts = "-q"
 markers = [
   "integration: draait het echte transcriptiemodel (trager)",
 ]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests mogen kleine hulpfuncties en lange assert-regels hebben.
+"tests/**" = ["B011"]

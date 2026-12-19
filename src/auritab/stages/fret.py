@@ -142,11 +142,7 @@ def _transition_cost(previous: Fingering, current: Fingering) -> float:
     cost = 0.9 * shift + 0.05 * shift * shift
     if shift > 4:
         cost += 6.0
-    if (
-        len(previous.strings) == 1
-        and len(current.strings) == 1
-        and previous.strings == current.strings
-    ):
+    if len(previous.strings) == 1 and len(current.strings) == 1 and previous.strings == current.strings:
         cost -= 0.4
     return max(cost, 0.0)
 
@@ -175,9 +171,7 @@ def _greedy_fingering(pitches: list[int], options: FretOptions) -> Fingering | N
     return Fingering(tuple(strings), tuple(frets), _position(frets), 10_000.0)
 
 
-def assign_frets(
-    groups: list[EventGroup], options: FretOptions
-) -> tuple[list[FrettedGroup], list[dict]]:
+def assign_frets(groups: list[EventGroup], options: FretOptions) -> tuple[list[FrettedGroup], list[dict]]:
     """Kiest per event de meest speelbare greep, met minimale positiebeweging."""
     warnings: list[dict] = []
     prepared: list[tuple[EventGroup, list[int], list[float], list[Fingering]]] = []
@@ -246,9 +240,7 @@ def assign_frets(
             best_cost = float("inf")
             best_prev = 0
             for prev_index, previous_fingering in enumerate(previous):
-                cost = costs[prev_index] + _transition_cost(
-                    previous_fingering, current_fingering
-                )
+                cost = costs[prev_index] + _transition_cost(previous_fingering, current_fingering)
                 if cost < best_cost:
                     best_cost = cost
                     best_prev = prev_index
@@ -263,11 +255,11 @@ def assign_frets(
     chosen.reverse()
 
     result: list[FrettedGroup] = []
-    for (group, pitches, amplitudes, fingerings), fingering_index in zip(prepared, chosen):
+    for (group, pitches, amplitudes, fingerings), fingering_index in zip(prepared, chosen, strict=True):
         fingering = fingerings[fingering_index]
         notes: list[Note] = []
         for midi, amplitude, string_index, fret in zip(
-            pitches, amplitudes, fingering.strings, fingering.frets
+            pitches, amplitudes, fingering.strings, fingering.frets, strict=True
         ):
             notes.append(
                 Note(
@@ -279,7 +271,5 @@ def assign_frets(
                 )
             )
         notes.sort(key=lambda n: n.string)
-        result.append(
-            FrettedGroup(onset_ticks=group.onset_ticks, dur_ticks=group.dur_ticks, notes=notes)
-        )
+        result.append(FrettedGroup(onset_ticks=group.onset_ticks, dur_ticks=group.dur_ticks, notes=notes))
     return result, warnings

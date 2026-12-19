@@ -56,7 +56,7 @@ def ingest(
     if duration < 0.25:
         raise AuritabError("E_TOO_SHORT", "De opname is te kort om te transcriberen.")
 
-    pad = np.zeros(int(round(EDGE_PAD_S * sr)), dtype=np.float32)
+    pad = np.zeros(round(EDGE_PAD_S * sr), dtype=np.float32)
     padded = np.concatenate([pad, trimmed, pad])
 
     out = workdir / "input.wav"

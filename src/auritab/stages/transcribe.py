@@ -56,9 +56,7 @@ def transcribe_notes(
     try:
         from basic_pitch.inference import predict
     except Exception as exc:  # pragma: no cover - afhankelijk van omgeving
-        raise AuritabError(
-            "E_MODEL", f"Basic Pitch kon niet geladen worden: {exc}"
-        ) from exc
+        raise AuritabError("E_MODEL", f"Basic Pitch kon niet geladen worden: {exc}") from exc
 
     try:
         # Basic Pitch print "Predicting MIDI for ..." naar stdout; dat mag de
@@ -98,7 +96,7 @@ def _normalise_event(event: Any) -> RawNote | None:
         return RawNote(
             onset_s=float(start),
             offset_s=float(end),
-            midi=int(round(float(pitch))),
+            midi=round(float(pitch)),
             amplitude=float(amplitude),
             bend_cents=bend_cents,
         )

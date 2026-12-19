@@ -35,9 +35,7 @@ def clean_notes(
     ]
     dropped = len(notes) - len(kept)
     if dropped:
-        warnings.append(
-            {"kind": "filtered", "message": f"{dropped} zwakke of te korte noten genegeerd."}
-        )
+        warnings.append({"kind": "filtered", "message": f"{dropped} zwakke of te korte noten genegeerd."})
 
     kept.sort(key=lambda n: (n.onset_s, n.midi))
 
@@ -74,9 +72,7 @@ def clean_notes(
                         amplitude=max(note.amplitude, other.amplitude),
                     )
                 else:
-                    deduped[idx] = replace(
-                        other, offset_s=max(note.offset_s, other.offset_s)
-                    )
+                    deduped[idx] = replace(other, offset_s=max(note.offset_s, other.offset_s))
                 merged = True
                 break
         if not merged:

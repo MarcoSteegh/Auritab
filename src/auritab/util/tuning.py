@@ -102,9 +102,7 @@ def parse_tuning(value: str) -> Tuning:
             if list(midi) == sorted(midi, reverse=True):
                 midi = tuple(reversed(midi))
             else:
-                raise AuritabError(
-                    "E_TUNING", "Geef de snaren in oplopende volgorde (laag naar hoog)."
-                )
+                raise AuritabError("E_TUNING", "Geef de snaren in oplopende volgorde (laag naar hoog).")
         return Tuning("Custom", midi)
 
     known = ", ".join(sorted(PRESETS))

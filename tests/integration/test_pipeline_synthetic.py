@@ -182,11 +182,14 @@ def test_cli_transcribe_ndjson_end_to_end(tmp_path, capsys):
     assert result["tempo_estimated"] is False
 
     records = result["files"]
-    score_path, xml_path, midi_path = (out_dir / name for name in (
-        "climelodie.atab.json",
-        "climelodie.musicxml",
-        "climelodie.mid",
-    ))
+    score_path, xml_path, midi_path = (
+        out_dir / name
+        for name in (
+            "climelodie.atab.json",
+            "climelodie.musicxml",
+            "climelodie.mid",
+        )
+    )
     assert records["json"] == str(score_path)
     assert score_path.exists() and xml_path.exists() and midi_path.exists()
 
@@ -198,9 +201,7 @@ def test_cli_transcribe_ndjson_end_to_end(tmp_path, capsys):
     xml_notes = root.findall(".//note[pitch]")
     # Een doorgebonden noot (bijv. 5 zestienden = kwart + zestiende) levert twee
     # MusicXML-note-elementen op; de tweede is een tie-stop.
-    continuations = [
-        n for n in xml_notes if any(t.get("type") == "stop" for t in n.findall("tie"))
-    ]
+    continuations = [n for n in xml_notes if any(t.get("type") == "stop" for t in n.findall("tie"))]
     assert len(xml_notes) - len(continuations) == 7
     assert all(n.find("notations/technical/fret") is not None for n in xml_notes)
 

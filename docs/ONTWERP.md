@@ -252,6 +252,8 @@ C:\Projecten\Auritab\
 | Python | 3.11 in `.venv` (via `uv`): Basic Pitch 0.4 pint TensorFlow < 2.15.1, dat alleen wheels heeft voor Python ≤ 3.11 |
 | Rust | ≥ 1.99 (aanwezig: 1.102 nightly) |
 | Platformen | Windows eerst; Linux/macOS later (Python is platformonafhankelijk) |
+| Lint/format Python | Ruff (`ruff check` + `ruff format`; regels E/F/W/I/UP/B/SIM/RUF, regellengte 110) — Python-equivalent van Prettier/ESLint |
+| Lint/format Rust (M3) | `rustfmt` + `clippy` (standaard in de Rust-toolchain) |
 
 ## 9. Kwaliteit en evaluatie
 
@@ -353,6 +355,10 @@ C:\Projecten\Auritab\
   met exitcodes 0/2/3/4/1. Basic Pitch's eigen stdout-print wordt onderdrukt zodat NDJSON schoon blijft.
 - Tests: 92 unit-tests + 6 integratietests (echte Basic Pitch-inferentie op gesynthetiseerde
   Karplus-Strong-melodie, tempo-auto-detectie, CLI end-to-end). Alle 98 groen.
+- Tooling: Ruff 0.17 als linter + formatter (configuratie in `pyproject.toml`; `ruff check`
+  en `ruff format --check` zijn schoon) en `scripts\check.ps1` voor lint + format + tests in één keer.
+  Prettier/ESLint zijn niet ingezet: die zijn voor JavaScript/TypeScript (relevant vanaf de
+  alphaTab-webeditor in M5); de Rust-plugin krijgt later `rustfmt` + `clippy`.
 
 **Bewust nog niet gedaan / afwijkingen van het ontwerp:**
 

@@ -5,9 +5,9 @@ from __future__ import annotations
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from auritab.errors import AuritabError
 from auritab.model.score import Score, validate_score
@@ -79,11 +79,7 @@ def transcribe(
         )
 
     owns_workdir = options.workdir is None
-    workdir = (
-        Path(tempfile.mkdtemp(prefix="auritab-"))
-        if options.workdir is None
-        else Path(options.workdir)
-    )
+    workdir = Path(tempfile.mkdtemp(prefix="auritab-")) if options.workdir is None else Path(options.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     timings: dict[str, float] = {}
     started = time.perf_counter()

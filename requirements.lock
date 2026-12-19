@@ -58,6 +58,7 @@ requests==2.34.2
 requests-oauthlib==2.0.0
 resampy==0.4.2
 rpds-py==2026.9.1
+ruff==0.17.8
 scikit-learn==1.9.1
 scipy==1.17.1
 setuptools==80.10.2

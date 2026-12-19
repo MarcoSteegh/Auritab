@@ -50,8 +50,7 @@ def decode_audio(src: Path, dst: Path, sample_rate: int = 22050) -> None:
     if src.suffix.lower() not in AUDIO_SUFFIXES:
         raise AuritabError(
             "E_INPUT",
-            f"Niet-ondersteund bestandstype {src.suffix!r}. "
-            f"Ondersteund: {', '.join(sorted(AUDIO_SUFFIXES))}",
+            f"Niet-ondersteund bestandstype {src.suffix!r}. Ondersteund: {', '.join(sorted(AUDIO_SUFFIXES))}",
         )
 
     cmd = [
@@ -81,10 +80,7 @@ def decode_audio(src: Path, dst: Path, sample_rate: int = 22050) -> None:
 def load_mono(path: Path) -> tuple[np.ndarray, int]:
     """Laadt een audiobestand als mono float32 en sample rate."""
     data, sr = sf.read(str(path), dtype="float32", always_2d=True)
-    if data.shape[1] > 1:
-        data = data.mean(axis=1)
-    else:
-        data = data[:, 0]
+    data = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
     return np.ascontiguousarray(data), int(sr)
 
 
@@ -123,7 +119,7 @@ def trim_silence(
     if active.size == 0:
         raise AuritabError("E_NO_AUDIO", "De opname bevat geen hoorbaar signaal.")
 
-    pad_frames = max(1, int(round(0.05 * sample_rate / frame)))
+    pad_frames = max(1, round(0.05 * sample_rate / frame))
     start_frame = max(0, int(active[0]) - pad_frames)
     end_frame = min(n_frames, int(active[-1]) + 1 + pad_frames)
 
