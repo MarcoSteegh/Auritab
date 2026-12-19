@@ -322,9 +322,12 @@ C:\Projecten\Auritab\
 5. **Testmateriaal**: korte opnames (clean solo, distortion, mix) worden later toegevoegd; tot die tijd
    gebruiken we gesynthetiseerde fixtures.
 
+### Publicatie
+
+- GitHub-repository: <https://github.com/MarcoSteegh/Auritab> (publiek, MIT).
+
 ### Nog te bepalen (niet blokkerend)
 
-- Packagenaam en domein voor publicatie (GitHub-organisatie/username).
 - Of de Rust-plugin ook dual MIT/Apache-2.0 krijgt (aanbevolen, past bij de SDK).
 
 ## 14. Implementatiestatus (19 december 2026)

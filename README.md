@@ -27,7 +27,7 @@ Vereist [uv](https://docs.astral.sh/uv/). Python 3.11 wordt door uv geregeld; ge
 Python 3.11. De belangrijkste pins staan in `requirements.lock`.
 
 ```powershell
-git clone <repo-url> C:\Projecten\Auritab
+git clone https://github.com/MarcoSteegh/Auritab.git C:\Projecten\Auritab
 cd C:\Projecten\Auritab
 uv venv --python 3.11 .venv
 uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
