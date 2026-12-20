@@ -7,7 +7,7 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, overload
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -23,6 +23,14 @@ class NoteEvent:
     technique: str | None = None
     candidate_id: str | None = None
     raw_onset_s: float | None = None
+
+
+@overload
+def _number(value: Any, name: str, optional: Literal[False] = False) -> float: ...
+
+
+@overload
+def _number(value: Any, name: str, optional: Literal[True]) -> float | None: ...
 
 
 def _number(value: Any, name: str, optional: bool = False) -> float | None:
@@ -91,8 +99,20 @@ def load_predictions(path: Path) -> list[NoteEvent]:
         if isinstance(row, dict) and isinstance(row.get("events"), list):
             for event in row["events"]:
                 collect(event)
-        elif isinstance(row, dict) and ("midi_pitch" in row or "midi" in row or "pitch" in row):
+            return
+        if isinstance(row, dict) and isinstance(row.get("notes"), list):
+            # Akkoord-event: flatten naar losse noten en deel de event-timing.
+            shared = {key: value for key, value in row.items() if key != "notes"}
+            for note in row["notes"]:
+                if isinstance(note, dict):
+                    collect({**shared, **{k: v for k, v in note.items() if v is not None}})
+                else:
+                    collect({**shared, "midi_pitch": note})
+            return
+        if isinstance(row, dict) and any(key in row for key in ("midi_pitch", "midi", "pitch")):
             flattened.append(row)
+            return
+        raise ValueError(f"Unsupported prediction event: {row!r}")
 
     for row in rows:
         collect(row)
@@ -180,11 +200,12 @@ def evaluate_notes(
         onset_pairs = _one_to_one_match(references, predictions, tolerance_s, pitch_required=False)
         pitch_pairs = _one_to_one_match(references, predictions, tolerance_s, pitch_required=True)
         errors = [abs(references[r].onset_s - predictions[p].onset_s) for r, p in onset_pairs]
-        raw_errors = [
-            abs(float(references[r].raw_onset_s) - float(predictions[p].raw_onset_s))
-            for r, p in onset_pairs
-            if references[r].raw_onset_s is not None and predictions[p].raw_onset_s is not None
-        ]
+        raw_errors: list[float] = []
+        for r, p in onset_pairs:
+            ref_raw = references[r].raw_onset_s
+            pred_raw = predictions[p].raw_onset_s
+            if ref_raw is not None and pred_raw is not None:
+                raw_errors.append(abs(ref_raw - pred_raw))
         pitch = _prf(
             len(pitch_pairs), len(predictions) - len(pitch_pairs), len(references) - len(pitch_pairs)
         )

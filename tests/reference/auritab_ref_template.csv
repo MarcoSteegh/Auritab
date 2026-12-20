@@ -1,0 +1,20 @@
+# Auritab PDF Referentie-CSV (testfixture)
+# Eerste 5 noten van de PDF-tab (Moonflower_-_Complete.pdf), handmatig overgenomen.
+# Elke regel is één noot; regels met dezelfde part + sequence_index vormen één event (akkoord).
+# Kolommen:
+#   part           : partij (lead, rhythm of unknown); ontbrekend -> unknown
+#   sequence_index : volgorde van het event binnen de part; ontbrekend -> 0
+#   measure        : maatnummer (0-based); ontbrekend -> None
+#   midi_pitch     : MIDI-nootnummer; optioneel, wordt gecontroleerd tegen string/fret/stemming
+#   string         : snaarnummer (0=hoogste E, 5=laagste E) - verplicht
+#   fret           : fretpositie (0=open snaar) - verplicht
+#   onset_s        : starttijd in seconden; ontbrekend -> None
+#   offset_s       : eindtijd in seconden; ontbrekend -> None
+#   confidence     : zekerheid van de annotatie (0.0-1.0); ontbrekend -> None
+# Voorbeeldwaarden: 161.5 BPM, 4/4 -> 1 maat = 1.485 s.
+part,sequence_index,measure,midi_pitch,string,fret,onset_s,offset_s,confidence
+lead,0,0,62,3,12,0.00,0.75,0.67
+lead,1,0,69,1,10,0.75,1.25,0.63
+lead,2,1,74,0,10,1.50,2.25,0.72
+lead,3,1,74,0,10,2.25,2.75,0.63
+lead,4,2,50,3,0,3.25,3.50,0.38

@@ -42,7 +42,11 @@ CSV-rapport:
 auritab eval --reference reference.csv --predicted predictions.json --output evaluation.csv
 ```
 
-Benchmarkmanifest (paden relatief aan het manifest):
+Benchmarkmanifest (paden relatief aan het manifest). Verplicht per clip zijn
+`source_type`, `split`, `parts_present`, `reference_type` en `annotation_status`;
+`validate-manifest` controleert deze en detecteert recordings die in meerdere
+splits voorkomen. Optioneel zijn `audio_sha256`, `target_part`, `workdir`,
+`tuning` en `bpm`.
 
 ```json
 {
@@ -51,13 +55,25 @@ Benchmarkmanifest (paden relatief aan het manifest):
       "id": "solo-fast-01",
       "audio": "audio/solo.wav",
       "reference": "labels/solo.csv",
+      "source_type": "isolated",
+      "split": "development",
+      "parts_present": ["lead"],
+      "target_part": "lead",
+      "reference_type": "manual",
+      "annotation_status": "verified",
       "tuning": "eadgbe",
       "bpm": 240
     },
     {
       "id": "solo-fast-02",
       "predicted": "predictions/clip2.json",
-      "reference": "labels/clip2.csv"
+      "reference": "labels/clip2.csv",
+      "source_type": "lesson",
+      "split": "validation",
+      "parts_present": ["lead", "rhythm"],
+      "target_part": "lead",
+      "reference_type": "imported",
+      "annotation_status": "partially_verified"
     }
   ]
 }

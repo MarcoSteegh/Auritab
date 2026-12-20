@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from auritab.evaluation.metrics import (
     NoteEvent,
     evaluate_notes,
@@ -84,3 +86,33 @@ def test_diagnostics_prediction_json_shape(tmp_path):
     events = load_predictions(path)
     assert events[0].onset_s == 0.3
     assert events[0].midi_pitch == 62
+
+
+def test_load_predictions_flattens_chord_events(tmp_path):
+    path = tmp_path / "chords.json"
+    path.write_text(
+        json.dumps(
+            [
+                {
+                    "onset_s": 0.5,
+                    "offset_s": 1.0,
+                    "notes": [{"midi_pitch": 60}, {"midi_pitch": 64}],
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    events = load_predictions(path)
+
+    assert [event.midi_pitch for event in events] == [60, 64]
+    assert [event.onset_s for event in events] == [0.5, 0.5]
+    assert [event.offset_s for event in events] == [1.0, 1.0]
+
+
+def test_load_predictions_rejects_unknown_event_shape(tmp_path):
+    path = tmp_path / "unknown.json"
+    path.write_text(json.dumps([{"foo": "bar"}]), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unsupported prediction event"):
+        load_predictions(path)

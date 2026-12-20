@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 from auritab.diagnostics import HistoryEntry, note_values
 from auritab.model.score import Note
@@ -68,10 +69,11 @@ def _enumerate_fingerings(
         if len(results) >= _MAX_ENUMERATIONS:
             return
         if depth == len(order):
+            # Alle posities zijn op dit punt ingevuld; cast voor de type-checker.
             results.append(
                 (
-                    tuple(int(s) for s in strings),
-                    tuple(int(f) for f in frets),
+                    tuple(cast(int, s) for s in strings),
+                    tuple(cast(int, f) for f in frets),
                 )
             )
             return

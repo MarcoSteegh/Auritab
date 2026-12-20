@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import replace
+from typing import cast
 
 from auritab.diagnostics import HistoryEntry, note_values
 from auritab.stages.transcribe import RawNote
@@ -163,12 +164,16 @@ def clean_notes(
             if note.onset_s - other.onset_s > onset_merge_s:
                 break
             if note.midi == other.midi:
+                source_offset = max(
+                    cast(float, note.source_offset_s), cast(float, other.source_offset_s)
+                )
+                raw_offset = max(cast(float, note.raw_offset_s), cast(float, other.raw_offset_s))
                 if note.amplitude > other.amplitude:
                     merged_note = replace(
                         note,
                         offset_s=max(note.offset_s, other.offset_s),
-                        source_offset_s=max(float(note.source_offset_s), float(other.source_offset_s)),
-                        raw_offset_s=max(float(note.raw_offset_s), float(other.raw_offset_s)),
+                        source_offset_s=source_offset,
+                        raw_offset_s=raw_offset,
                         amplitude=max(note.amplitude, other.amplitude),
                         parent_candidate_ids=tuple(
                             sorted(
@@ -184,8 +189,8 @@ def clean_notes(
                     merged_note = replace(
                         other,
                         offset_s=max(note.offset_s, other.offset_s),
-                        source_offset_s=max(float(note.source_offset_s), float(other.source_offset_s)),
-                        raw_offset_s=max(float(note.raw_offset_s), float(other.raw_offset_s)),
+                        source_offset_s=source_offset,
+                        raw_offset_s=raw_offset,
                         parent_candidate_ids=tuple(
                             sorted(
                                 set(

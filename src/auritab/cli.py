@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import shutil
 import sys
@@ -18,6 +19,18 @@ from auritab.export.midi import write_midi
 from auritab.export.musicxml import write_musicxml
 from auritab.model.score import Score, validate_score
 from auritab.pipeline import TranscribeOptions, transcribe, validate_options
+from auritab.reference.csv_import import import_tab_csv, save_reference
+from auritab.reference.evaluation import evaluate_reference_part
+from auritab.reference.manifest import validate_manifest
+from auritab.reference.models import ReferenceScore
+from auritab.reference.pdf import (
+    PdfInspectionError,
+    extract_six_line_tab_draft,
+    inspect_pdf,
+    write_extraction_previews,
+    write_inspection,
+)
+from auritab.reference.sequence import format_alignment, load_sequence_predictions
 from auritab.util.tuning import parse_tuning
 
 EXIT_CODES = {
@@ -245,6 +258,10 @@ def _cmd_eval(args: argparse.Namespace) -> int:
                     diagnostics=True,
                 )
                 result = transcribe(audio_path, options)
+                if result.diagnostics_dir is None:
+                    raise AuritabError(
+                        "E_OUTPUT", "diagnostics=True should produce a diagnostics directory."
+                    )
                 predicted = load_predictions(result.diagnostics_dir / f"{args.stage}.json")
             reports.append(
                 {
@@ -368,6 +385,115 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reference_inspect_pdf(args: argparse.Namespace) -> int:
+    try:
+        report = inspect_pdf(Path(args.pdf), page_number=args.page, max_fret=args.max_fret)
+    except PdfInspectionError as exc:
+        raise AuritabError("E_ARG", str(exc)) from exc
+    write_inspection(report, Path(args.out_dir))
+    if args.extract_tab:
+        draft, extraction = extract_six_line_tab_draft(
+            report, tuning=args.tuning, capo=args.capo, max_fret=args.max_fret
+        )
+        out = Path(args.out_dir)
+        (out / "reference_draft.json").write_text(
+            json.dumps(draft, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        with (out / "reference_draft.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["part", "sequence_index", "measure", "string", "fret", "midi_pitch"])
+            for part in draft["parts"]:
+                for event in part["events"]:
+                    for note in event["notes"]:
+                        writer.writerow(
+                            [
+                                part["role"],
+                                event["sequence_index"],
+                                "",
+                                note["string"],
+                                note["fret"],
+                                note["midi_pitch"],
+                            ]
+                        )
+        (out / "extraction_warnings.json").write_text(
+            json.dumps(extraction, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        write_extraction_previews(report, out, extraction)
+
+        print(
+            "Experimental six-line TAB extraction produced an unverified draft."
+            if extraction["supported"]
+            else "No supported six-line TAB layout; empty unverified draft written."
+        )
+    for page in report["pages"]:
+        print(
+            f"page {page['page']}: {page['classification']}; "
+            f"text={page['text_object_count']}, vectors={page['vector_object_count']}, "
+            f"images={page['embedded_image_count']}"
+        )
+    print(f"PDF report: {Path(args.out_dir) / 'pdf_report.json'}")
+    return 0
+
+
+def _cmd_reference_import_csv(args: argparse.Namespace) -> int:
+    reference = import_tab_csv(
+        Path(args.csv),
+        tuning=parse_tuning(args.tuning),
+        capo=args.capo,
+        title=args.title,
+        source_audio=args.source_audio,
+        source_pdf=args.source_pdf,
+        fingering_type=args.fingering_type,
+    )
+    if args.mark_verified:
+        reference.validation_status = "verified"
+        reference.annotation_type = "manually_verified"
+    save_reference(reference, Path(args.output))
+    event_count = sum(len(part.events) for part in reference.parts)
+    print(f"Reference events: {event_count}; status={reference.validation_status}")
+    return 0
+
+
+def _cmd_reference_validate_manifest(args: argparse.Namespace) -> int:
+    data = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    errors = validate_manifest(data, base_dir=Path(args.manifest).parent)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 2
+    print(f"Manifest valid: {len(data.get('clips', []))} clips")
+    return 0
+
+
+def _cmd_eval_sequence(args: argparse.Namespace) -> int:
+    ref_data = json.loads(Path(args.reference).read_text(encoding="utf-8"))
+    reference = ReferenceScore.from_dict(ref_data)
+    part = next((part for part in reference.parts if part.id == args.part or part.role == args.part), None)
+    if part is None:
+        raise AuritabError("E_ARG", f"Reference does not contain part {args.part!r}.")
+    predictions = load_sequence_predictions(Path(args.predicted))
+    result = evaluate_reference_part(
+        part,
+        predictions,
+        pitch_only=not args.compare_fingering,
+        weighted=args.weighted_alignment,
+        ensemble=args.ensemble,
+    )
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(
+        json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    print("Sequence evaluation — not absolute timing accuracy")
+    print(format_alignment(result))
+    print(
+        f"Edit distance={result['edit_distance']} "
+        f"similarity={result['normalized_edit_similarity']:.3f}; "
+        f"insertions={result['insertions']} deletions={result['deletions']} "
+        f"substitutions={result['substitutions']}"
+    )
+    print(f"Report: {args.output}")
+    return 0
+
+
 def _cmd_doctor(_args: argparse.Namespace) -> int:
     ok, checks = run_doctor()
     for check in checks:
@@ -442,9 +568,20 @@ def build_parser() -> argparse.ArgumentParser:
     e.set_defaults(func=_cmd_export)
 
     e = sub.add_parser("eval", help="Evalueer voorspellingen tegen referentie of benchmarkmanifest.")
-    e.add_argument("--reference", help="Referentie-CSV met onset_s, offset_s, midi_pitch")
-    e.add_argument("--predicted", help="Voorspellingen in CSV/JSON, incl. diagnostics raw_notes.json")
+    e.add_argument("--mode", choices=["timing", "sequence"], default="timing")
+    e.add_argument(
+        "--reference",
+        help="Referentie-CSV met onset_s, offset_s, midi_pitch (timing) of reference JSON (sequence)",
+    )
+    e.add_argument(
+        "--predicted",
+        help="Voorspellingen in CSV/JSON (sequence accepteert akkoorden zonder timing)",
+    )
     e.add_argument("--benchmark-manifest", help="JSON-manifest voor meerdere clips")
+    e.add_argument("--part", default="lead", help="Reference part-id of role voor sequence mode")
+    e.add_argument("--compare-fingering", action="store_true")
+    e.add_argument("--weighted-alignment", action="store_true", help="Optionele muziekgewogen diagnostiek")
+    e.add_argument("--ensemble", action="store_true", help="Prediction bevat volledige ensemblepartijen")
     e.add_argument("--onset-tolerance-ms", type=float, nargs="+", default=[10.0, 25.0, 50.0])
     e.add_argument("--audio-duration-s", type=float, default=None)
     e.add_argument(
@@ -453,7 +590,33 @@ def build_parser() -> argparse.ArgumentParser:
         default="raw_notes",
     )
     e.add_argument("--output", default="evaluation.json")
-    e.set_defaults(func=_cmd_eval)
+    e.set_defaults(func=lambda args: _cmd_eval_sequence(args) if args.mode == "sequence" else _cmd_eval(args))
+
+    r = sub.add_parser("reference", help="Importeer en inspecteer referentiedata.")
+    rs = r.add_subparsers(dest="reference_command", required=True)
+    ri = rs.add_parser("inspect-pdf", help="Inspecteer PDF-geometrie en tekst zonder universele OMR-claims.")
+    ri.add_argument("pdf")
+    ri.add_argument("--page", type=int, help="Inspecteer één pagina (1-based)")
+    ri.add_argument("--out-dir", default="pdf_inspection")
+    ri.add_argument("--extract-tab", action="store_true", help="Experimentele zeslijnige TAB-draft-extractie")
+    ri.add_argument("--tuning", default="eadgbe")
+    ri.add_argument("--capo", type=int, default=0)
+    ri.add_argument("--max-fret", type=int, default=22)
+    ri.set_defaults(func=_cmd_reference_inspect_pdf)
+    rc = rs.add_parser("import-csv", help="Importeer string/fret-annotaties als versioned reference JSON.")
+    rc.add_argument("csv")
+    rc.add_argument("--output", required=True)
+    rc.add_argument("--title", default="Untitled reference")
+    rc.add_argument("--source-audio")
+    rc.add_argument("--source-pdf")
+    rc.add_argument("--tuning", default="eadgbe")
+    rc.add_argument("--capo", type=int, default=0)
+    rc.add_argument("--fingering-type", default="unknown")
+    rc.add_argument("--mark-verified", action="store_true")
+    rc.set_defaults(func=_cmd_reference_import_csv)
+    rm = rs.add_parser("validate-manifest", help="Controleer manifestvelden, splits en audio hashes.")
+    rm.add_argument("manifest")
+    rm.set_defaults(func=_cmd_reference_validate_manifest)
 
     s = sub.add_parser("sweep", help="Draai reproduceerbare parameterablations.")
     s.add_argument("--audio", required=True)
