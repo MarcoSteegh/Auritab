@@ -371,3 +371,33 @@ C:\Projecten\Auritab\
 - Kwantisatie ankerpunten op de eerste noot (opmaat wordt niet herkend) en gebruikt een vast
   16e-raster; maatsoort-tempo-combinaties met triolen volgen in M4.
 - Echte opnames (clean solo, distortion, mix) wachten op de fixtures van de gebruiker.
+
+## 15. Phase 2A — reference dataset en sequence-evaluatie
+
+Doel: bestaande tablatuur bruikbaar maken voor objectieve evaluatie, ook zonder exacte
+audiotimestamps. De volledige opdracht en het resultaat staan in `Phase2A.md` en
+`PHASE2A_RESULTS.md`.
+
+- **Referentieformaat** `auritab.reference/1` in `src/auritab/reference/`: `ReferenceScore`,
+  `ReferencePart`, `ReferenceEvent`, `ReferenceNote`, met optionele beats/seconden,
+  fingering en annotatiezekerheid. Referenties zijn volledig onafhankelijk van de
+  predictiepijplijn. Zie `docs/REFERENCE_FORMAT.md`.
+- **TAB-CSV-import** zonder verplichte timestamps: string/fret verplicht, MIDI afgeleid uit
+  stemming + capo, expliciete MIDI gecontroleerd, meerdere noten per `sequence_index`
+  (akkoorden/dubbelgrepen), `#`-commentaarregels genegeerd.
+- **PDF-inspectie** met `pypdf` (BSD-3-Clause): per-pagina tekst-, lijn- en vectorgeometrie,
+  classificatie van tekst/vector, raster, mixed, muziekfont of unknown. CLI:
+  `auritab reference inspect-pdf`. Zie `docs/PDF_IMPORT.md`.
+- **Experimentele TAB-extractie** voor digitaal gegenereerde zeslijnige TAB, met
+  ambiguïteitsmarkering en `unverified` drafts. Geen OCR/neuraal OMR.
+- **Sequence-evaluatie** zonder timing: globale DP-alignment (Needleman-Wunsch) met
+  eenheidskosten, polyfone pitchsets onafhankelijk van interne volgorde, octaaf- en
+  semitoonlabels, fingeringmetrics, normalized edit similarity en candidate coverage.
+  CLI: `auritab eval --mode sequence`. Zie `docs/SEQUENCE_EVALUATION.md`.
+- **Benchmarkmanifest** uitgebreid met o.a. `recording_id`, `composition_id`,
+  `performer_id`, `audio_sha256`, `reference_type`, `annotation_status`, `tuning`, `capo`,
+  `tempo`, `parts_present`, `target_part`, `fingering_type`, `bpm_category`, `techniques`
+  en `split`; validatie, split-leakage-detectie en stratumoverzicht in
+  `auritab reference validate-manifest`.
+- **Audio-uitlijning** is alleen ontworpen, niet geïmplementeerd; zie
+  `docs/ALIGNMENT_DESIGN.md`.

@@ -50,9 +50,7 @@ def test_json_unknown_object_key_is_used_as_event_list(tmp_path):
 
 def test_csv_rows_with_sequence_index_form_chords(tmp_path):
     path = tmp_path / "predictions.csv"
-    path.write_text(
-        "# commentaar\nsequence_index,midi_pitch\n0,62\n1,69\n1,74\n", encoding="utf-8"
-    )
+    path.write_text("# commentaar\nsequence_index,midi_pitch\n0,62\n1,69\n1,74\n", encoding="utf-8")
 
     events = load_sequence_predictions(path)
 
@@ -86,9 +84,7 @@ def test_sequence_cli_accepts_chord_predictions_without_timing(tmp_path, capsys)
         encoding="utf-8",
     )
     reference_json = tmp_path / "reference.json"
-    assert (
-        main(["reference", "import-csv", str(reference_csv), "--output", str(reference_json)]) == 0
-    )
+    assert main(["reference", "import-csv", str(reference_csv), "--output", str(reference_json)]) == 0
 
     predictions = tmp_path / "predictions.json"
     predictions.write_text(
@@ -109,6 +105,8 @@ def test_sequence_cli_accepts_chord_predictions_without_timing(tmp_path, capsys)
                 str(predictions),
                 "--output",
                 str(output),
+                "--sequence-stage",
+                "selected_lead",
             ]
         )
         == 0
@@ -118,4 +116,7 @@ def test_sequence_cli_accepts_chord_predictions_without_timing(tmp_path, capsys)
     assert report["edit_distance"] == 0
     assert report["exact_matches"] == 3
     assert report["evaluation_mode"] == "sequence_not_timing"
-    assert "Sequence evaluation" in capsys.readouterr().out
+    assert report["candidate_stage"] == "selected_lead"
+    stdout = capsys.readouterr().out
+    assert "Sequence evaluation" in stdout
+    assert "Global sequence alignment is not absolute timing accuracy." in stdout

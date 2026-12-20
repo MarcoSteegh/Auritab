@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from auritab.reference.csv_import import import_tab_csv, save_reference
-from auritab.reference.models import ReferenceScore
+from auritab.reference.models import ReferencePart, ReferenceScore
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "reference" / "auritab_ref_template.csv"
 
@@ -33,9 +33,7 @@ def test_timing_from_csv_is_stored_on_events():
 
 def test_comment_lines_are_skipped(tmp_path):
     csv_file = tmp_path / "minimal.csv"
-    csv_file.write_text(
-        "# commentaar\n# nog een regel\nstring,fret\n0,12\n", encoding="utf-8"
-    )
+    csv_file.write_text("# commentaar\n# nog een regel\nstring,fret\n0,12\n", encoding="utf-8")
 
     score = import_tab_csv(csv_file)
 
@@ -45,6 +43,64 @@ def test_comment_lines_are_skipped(tmp_path):
     assert event.measure_index is None
     assert event.onset_s is None
     assert event.notes[0].midi_pitch == 76
+
+
+def test_midi_is_derived_with_capo(tmp_path):
+    csv_file = tmp_path / "capo.csv"
+    csv_file.write_text("string,fret\n0,0\n", encoding="utf-8")
+
+    without_capo = import_tab_csv(csv_file)
+    with_capo = import_tab_csv(csv_file, capo=2)
+
+    assert without_capo.parts[0].events[0].notes[0].midi_pitch == 64
+    assert with_capo.parts[0].events[0].notes[0].midi_pitch == 66
+    assert with_capo.capo == 2
+
+
+def test_midi_is_derived_with_alternate_tuning(tmp_path):
+    csv_file = tmp_path / "dadgad.csv"
+    csv_file.write_text("string,fret\n0,0\n5,0\n", encoding="utf-8")
+
+    score = import_tab_csv(csv_file, tuning="dadgad")
+
+    high_first = [note.midi_pitch for note in score.parts[0].events[0].notes]
+    assert high_first == [62, 38]
+    assert score.tuning == ["D2", "A2", "D3", "G3", "A3", "D4"]
+
+
+def test_annotation_type_uses_the_documented_vocabulary(tmp_path):
+    csv_file = tmp_path / "minimal.csv"
+    csv_file.write_text("string,fret\n0,0\n", encoding="utf-8")
+
+    score = import_tab_csv(csv_file)
+
+    assert score.annotation_type == "imported"
+    assert score.validation_status == "unverified"
+
+
+def test_invalid_part_role_is_rejected_by_the_model():
+    with pytest.raises(ValueError, match="Invalid part role"):
+        ReferencePart("lead", "melody", [])
+
+
+def test_invalid_annotation_type_and_status_are_rejected(tmp_path):
+    score = import_tab_csv(_write_minimal_csv(tmp_path))
+    data = score.to_dict()
+
+    data["annotation_type"] = "guessed"
+    with pytest.raises(ValueError, match="Invalid annotation_type"):
+        ReferenceScore.from_dict(data)
+
+    data["annotation_type"] = "manual"
+    data["validation_status"] = "maybe"
+    with pytest.raises(ValueError, match="Invalid validation_status"):
+        ReferenceScore.from_dict(data)
+
+
+def _write_minimal_csv(tmp_path) -> Path:
+    csv_file = tmp_path / "one_note.csv"
+    csv_file.write_text("string,fret\n0,0\n", encoding="utf-8")
+    return csv_file
 
 
 def test_midi_pitch_column_is_validated_against_tuning(tmp_path):
@@ -58,9 +114,7 @@ def test_midi_pitch_column_is_validated_against_tuning(tmp_path):
 def test_rows_with_same_sequence_form_one_chord(tmp_path):
     csv_file = tmp_path / "chord.csv"
     csv_file.write_text(
-        "part,sequence_index,onset_s,string,fret\n"
-        "lead,5,1.0,3,12\n"
-        "lead,5,1.0,1,10\n",
+        "part,sequence_index,onset_s,string,fret\nlead,5,1.0,3,12\nlead,5,1.0,1,10\n",
         encoding="utf-8",
     )
 

@@ -6,8 +6,15 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 REFERENCE_SCHEMA = "auritab.reference/1"
-SOURCE_TYPES = {"manual", "imported", "automatically_extracted", "automatically_aligned", "manually_verified"}
+ANNOTATION_TYPES = {
+    "manual",
+    "imported",
+    "automatically_extracted",
+    "automatically_aligned",
+    "manually_verified",
+}
 PART_ROLES = {"lead", "rhythm", "unknown"}
+VALIDATION_STATUSES = {"unverified", "partially_verified", "verified"}
 
 
 @dataclass(slots=True)
@@ -37,6 +44,10 @@ class ReferencePart:
     role: str
     events: list[ReferenceEvent] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        if self.role not in PART_ROLES:
+            raise ValueError(f"Invalid part role {self.role!r}; expected one of {sorted(PART_ROLES)}")
+
 
 @dataclass(slots=True)
 class ReferenceScore:
@@ -54,6 +65,18 @@ class ReferenceScore:
     parts: list[ReferencePart]
     validation_status: str = "unverified"
     schema: str = REFERENCE_SCHEMA
+
+    def __post_init__(self) -> None:
+        if self.annotation_type not in ANNOTATION_TYPES:
+            raise ValueError(
+                f"Invalid annotation_type {self.annotation_type!r}; "
+                f"expected one of {sorted(ANNOTATION_TYPES)}"
+            )
+        if self.validation_status not in VALIDATION_STATUSES:
+            raise ValueError(
+                f"Invalid validation_status {self.validation_status!r}; "
+                f"expected one of {sorted(VALIDATION_STATUSES)}"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)

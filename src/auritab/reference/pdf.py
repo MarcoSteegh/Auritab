@@ -38,7 +38,7 @@ def _reader():
     return PdfReader
 
 
-# Conservative vector-path inspection. pypdf is Apache-2.0 licensed (compatible with
+# Conservative vector-path inspection. pypdf is BSD-3-Clause licensed (compatible with
 # this MIT project); no OCR or PDF-to-image renderer is needed for this geometry pass.
 def _pdf_path_geometry(page) -> tuple[list[dict[str, Any]], int]:
     """Extract straight segments from simple PDF paths; unsupported curves are ignored."""

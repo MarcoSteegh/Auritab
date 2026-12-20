@@ -21,7 +21,7 @@ from auritab.model.score import Score, validate_score
 from auritab.pipeline import TranscribeOptions, transcribe, validate_options
 from auritab.reference.csv_import import import_tab_csv, save_reference
 from auritab.reference.evaluation import evaluate_reference_part
-from auritab.reference.manifest import validate_manifest
+from auritab.reference.manifest import summarize_manifest, validate_manifest
 from auritab.reference.models import ReferenceScore
 from auritab.reference.pdf import (
     PdfInspectionError,
@@ -259,9 +259,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
                 )
                 result = transcribe(audio_path, options)
                 if result.diagnostics_dir is None:
-                    raise AuritabError(
-                        "E_OUTPUT", "diagnostics=True should produce a diagnostics directory."
-                    )
+                    raise AuritabError("E_OUTPUT", "diagnostics=True should produce a diagnostics directory.")
                 predicted = load_predictions(result.diagnostics_dir / f"{args.stage}.json")
             reports.append(
                 {
@@ -460,7 +458,12 @@ def _cmd_reference_validate_manifest(args: argparse.Namespace) -> int:
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 2
-    print(f"Manifest valid: {len(data.get('clips', []))} clips")
+    summary = summarize_manifest(data)
+    print(f"Manifest valid: {summary['clip_count']} clips")
+    for key in ("by_split", "by_source_type", "by_target_part", "by_bpm_category", "by_parts_present"):
+        if summary[key]:
+            values = ", ".join(f"{name}={count}" for name, count in sorted(summary[key].items()))
+            print(f"  {key}: {values}")
     return 0
 
 
@@ -478,11 +481,11 @@ def _cmd_eval_sequence(args: argparse.Namespace) -> int:
         weighted=args.weighted_alignment,
         ensemble=args.ensemble,
     )
+    result["candidate_stage"] = args.sequence_stage or "unspecified"
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(
-        json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    Path(args.output).write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Sequence evaluation — not absolute timing accuracy")
+    print(result["warning"])
     print(format_alignment(result))
     print(
         f"Edit distance={result['edit_distance']} "
@@ -582,6 +585,12 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--compare-fingering", action="store_true")
     e.add_argument("--weighted-alignment", action="store_true", help="Optionele muziekgewogen diagnostiek")
     e.add_argument("--ensemble", action="store_true", help="Prediction bevat volledige ensemblepartijen")
+    e.add_argument(
+        "--sequence-stage",
+        choices=["raw_candidate", "cleaned_candidate", "selected_lead", "assigned_score"],
+        default=None,
+        help="Label van de geëvalueerde sequence in --mode sequence",
+    )
     e.add_argument("--onset-tolerance-ms", type=float, nargs="+", default=[10.0, 25.0, 50.0])
     e.add_argument("--audio-duration-s", type=float, default=None)
     e.add_argument(

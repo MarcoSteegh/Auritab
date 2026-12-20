@@ -164,9 +164,7 @@ def clean_notes(
             if note.onset_s - other.onset_s > onset_merge_s:
                 break
             if note.midi == other.midi:
-                source_offset = max(
-                    cast(float, note.source_offset_s), cast(float, other.source_offset_s)
-                )
+                source_offset = max(cast(float, note.source_offset_s), cast(float, other.source_offset_s))
                 raw_offset = max(cast(float, note.raw_offset_s), cast(float, other.raw_offset_s))
                 if note.amplitude > other.amplitude:
                     merged_note = replace(

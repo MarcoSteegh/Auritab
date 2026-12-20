@@ -180,7 +180,7 @@ def import_tab_csv(
         tempo=None,
         time_signature=None,
         source_type=source_type,
-        annotation_type="transcribed",
+        annotation_type="imported",
         fingering_type=fingering_type,
         parts=parts,
         validation_status="unverified",

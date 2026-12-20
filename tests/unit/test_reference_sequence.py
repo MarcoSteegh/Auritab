@@ -57,6 +57,36 @@ def test_polyphonic_chord_is_exact_when_all_pitches_match():
     assert report["alignment"][0]["reference_pitches"] == [60, 64]
 
 
+def test_simultaneous_notes_in_different_order_match():
+    reference = [{"notes": [note(64, 2, 1), note(60, 3, 0)]}]
+    predicted = [{"notes": [note(60, 3, 0), note(64, 2, 1)]}]
+
+    report = align_sequences(reference, predicted)
+
+    assert report["edit_distance"] == 0
+    assert report["exact_matches"] == 2
+
+
+def test_repeated_pitches_are_not_collapsed():
+    report = align_sequences([ev(60), ev(60), ev(64)], [ev(60), ev(60), ev(64)])
+
+    assert report["exact_matches"] == 3
+    assert report["longest_correct_run"] == 3
+
+
+def test_partial_annotations_compare_on_pitch_and_report_fingering_gap():
+    reference = [{"notes": [note(60, 3, 0)]}]
+    partial = [{"notes": [note(60)]}]
+
+    pitch_report = align_sequences(reference, partial)
+    fingering_report = align_sequences(reference, partial, pitch_only=False)
+
+    assert pitch_report["alignment"][0]["result"] == "OK"
+    assert pitch_report["exact_matches"] == 1
+    assert fingering_report["alignment"][0]["result"] == "FING"
+    assert fingering_report["exact_string_matches"] == 0
+
+
 def test_partial_chord_gets_no_exact_credit():
     """Bekende limiet: 2 van 3 noten correct telt nog niet als gedeeltelijke match."""
     report = align_sequences(

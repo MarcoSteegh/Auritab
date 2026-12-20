@@ -42,6 +42,7 @@ evaluation = [
   "scipy>=1.11",
 ]
 reference = [
+  "pillow>=10",
   "pypdf>=5.0,<7",
 ]
 test-pdf = [

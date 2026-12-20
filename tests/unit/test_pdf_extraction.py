@@ -1,4 +1,8 @@
-from auritab.reference.pdf import extract_six_line_tab_draft
+from pathlib import Path
+
+from reportlab.pdfgen import canvas as pdf_canvas
+
+from auritab.reference.pdf import extract_six_line_tab_draft, inspect_pdf
 
 
 def _inspection_report(numeric_text_objects):
@@ -80,3 +84,42 @@ def test_non_overlapping_same_string_glyphs_are_sequential_events():
         "accepted",
         "accepted",
     ]
+
+
+def test_double_digit_frets_15_and_22_are_kept():
+    report = _inspection_report(
+        [_number(15, 70.0, 120.0), _number(22, 130.0, 108.0), _number(7, 190.0, 96.0)]
+    )
+
+    draft, _extraction = extract_six_line_tab_draft(report)
+
+    notes = [note for event in draft["parts"][0]["events"] for note in event["notes"]]
+    assert [note["fret"] for note in notes] == [15, 22, 7]
+
+
+def test_numbers_beyond_max_fret_are_not_treated_as_frets():
+    report = _inspection_report([_number(25, 70.0, 120.0), _number(3, 130.0, 120.0)])
+
+    draft, _extraction = extract_six_line_tab_draft(report, max_fret=22)
+
+    frets = [note["fret"] for event in draft["parts"][0]["events"] for note in event["notes"]]
+    assert frets == [3]
+
+
+def test_end_to_end_extraction_from_synthetic_vector_pdf(tmp_path):
+    pdf_path = tmp_path / "synthetic-tab.pdf"
+    canvas = pdf_canvas.Canvas(str(pdf_path), pagesize=(240, 180))
+    for y in range(120, 48, -12):
+        canvas.line(40, y, 200, y)
+    canvas.drawString(78, 120, "5")
+    canvas.drawString(118, 108, "12")
+    canvas.drawString(158, 96, "22")
+    canvas.save()
+
+    draft, extraction = extract_six_line_tab_draft(inspect_pdf(pdf_path))
+
+    notes = [note for event in draft["parts"][0]["events"] for note in event["notes"]]
+    assert extraction["supported"] is True
+    assert [note["fret"] for note in notes] == [5, 12, 22]
+    assert draft["validation_status"] == "unverified"
+    assert Path(pdf_path).is_file()

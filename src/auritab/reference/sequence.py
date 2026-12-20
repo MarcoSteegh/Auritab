@@ -109,9 +109,7 @@ def align_sequences(
     preds = [x if isinstance(x, SequenceToken) else SequenceToken.from_event(x) for x in predicted]
     m, n = len(refs), len(preds)
     dp: list[list[int]] = [[0] * (n + 1) for _ in range(m + 1)]
-    back: list[list[tuple[int, int, str, str] | None]] = [
-        [None] * (n + 1) for _ in range(m + 1)
-    ]
+    back: list[list[tuple[int, int, str, str] | None]] = [[None] * (n + 1) for _ in range(m + 1)]
     for i in range(1, m + 1):
         dp[i][0] = i
         back[i][0] = (i - 1, 0, "deletion", "FN")
@@ -255,9 +253,7 @@ def load_sequence_predictions(path: Path | str) -> list[Any]:
             try:
                 seq = int(row.get("sequence_index") or 0)
             except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    f"Row {offset + 2}: 'sequence_index' moet een geheel getal zijn"
-                ) from exc
+                raise ValueError(f"Row {offset + 2}: 'sequence_index' moet een geheel getal zijn") from exc
             grouped.setdefault(seq, []).append(note)
         for seq in sorted(grouped):
             events.append({"notes": grouped[seq], "sequence_index": seq})
