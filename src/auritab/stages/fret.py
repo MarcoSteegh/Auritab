@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from auritab.diagnostics import HistoryEntry, note_values
 from auritab.model.score import Note
 from auritab.stages.rhythm import EventGroup, FrettedGroup
 from auritab.util.tuning import Tuning
@@ -171,9 +172,12 @@ def _greedy_fingering(pitches: list[int], options: FretOptions) -> Fingering | N
     return Fingering(tuple(strings), tuple(frets), _position(frets), 10_000.0)
 
 
-def assign_frets(groups: list[EventGroup], options: FretOptions) -> tuple[list[FrettedGroup], list[dict]]:
+def assign_frets(
+    groups: list[EventGroup], options: FretOptions, history: list[HistoryEntry] | None = None
+) -> tuple[list[FrettedGroup], list[dict]]:
     """Kiest per event de meest speelbare greep, met minimale positiebeweging."""
     warnings: list[dict] = []
+    history = history if history is not None else []
     prepared: list[tuple[EventGroup, list[int], list[float], list[Fingering]]] = []
 
     for group in groups:
@@ -190,6 +194,22 @@ def assign_frets(groups: list[EventGroup], options: FretOptions) -> tuple[list[F
                         "message": f"Noot {note.midi} valt buiten de gekozen stemming/fretbereik.",
                         "onset_ticks": group.onset_ticks,
                     }
+                )
+                history.append(
+                    HistoryEntry(
+                        stage_name="fret",
+                        input_candidate_ids=[note.candidate_id],
+                        output_candidate_ids=[],
+                        action="UNPLAYABLE",
+                        reason="outside_fretboard",
+                        parameters={
+                            "max_fret": options.max_fret,
+                            "capo": options.capo,
+                            "tuning_midi_low_to_high": list(options.tuning.midi),
+                        },
+                        original_event_values=note_values(note),
+                        resulting_event_values=None,
+                    )
                 )
         if not pitches:
             continue
@@ -214,6 +234,18 @@ def assign_frets(groups: list[EventGroup], options: FretOptions) -> tuple[list[F
                         "onset_ticks": group.onset_ticks,
                     }
                 )
+                history.append(
+                    HistoryEntry(
+                        stage_name="fret",
+                        input_candidate_ids=list(group.source_candidate_ids or []),
+                        output_candidate_ids=[],
+                        action="UNPLAYABLE",
+                        reason="unplayable_chord",
+                        parameters={"max_fret": options.max_fret, "max_span": options.max_span},
+                        original_event_values={"pitches": pitches},
+                        resulting_event_values=None,
+                    )
+                )
                 continue
             fingerings = [fallback]
             warnings.append(
@@ -222,6 +254,22 @@ def assign_frets(groups: list[EventGroup], options: FretOptions) -> tuple[list[F
                     "message": f"Akkoord {pitches} paste niet binnen de fretspanne; noodgreep gebruikt.",
                     "onset_ticks": group.onset_ticks,
                 }
+            )
+        if any(
+            w.get("kind") == "unplayable-chord" and w.get("onset_ticks") == group.onset_ticks
+            for w in warnings
+        ):
+            history.append(
+                HistoryEntry(
+                    stage_name="fret",
+                    input_candidate_ids=list(group.source_candidate_ids or []),
+                    output_candidate_ids=list(group.source_candidate_ids or []),
+                    action="UNPLAYABLE",
+                    reason="unplayable_chord",
+                    parameters={"max_fret": options.max_fret, "max_span": options.max_span + 2},
+                    original_event_values={"pitches": pitches},
+                    resulting_event_values={"fallback": "greedy"},
+                )
             )
         prepared.append((group, pitches, amplitudes, fingerings))
 

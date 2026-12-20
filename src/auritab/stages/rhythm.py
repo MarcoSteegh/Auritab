@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from auritab.diagnostics import HistoryEntry, note_values
 from auritab.errors import AuritabError
 from auritab.model.score import Event, Measure, Note
 from auritab.stages.transcribe import RawNote
@@ -23,6 +24,8 @@ class EventGroup:
     onset_ticks: int
     dur_ticks: int
     notes: list[RawNote]
+    source_candidate_ids: list[str] | None = None
+    onset_s: float | None = None
 
 
 @dataclass(slots=True)
@@ -69,6 +72,8 @@ def estimate_tempo(wav_path: Path, notes: list[RawNote]) -> float:
 
 def _cluster_notes(notes: list[RawNote], tolerance_s: float) -> list[list[RawNote]]:
     """Groepeert noten die vrijwel gelijktijdig beginnen tot akkoorden."""
+    if tolerance_s <= 0:
+        return [[note] for note in sorted(notes, key=lambda n: (n.onset_s, n.midi))]
     clusters: list[list[RawNote]] = []
     for note in sorted(notes, key=lambda n: (n.onset_s, n.midi)):
         if clusters and note.onset_s - clusters[-1][0].onset_s <= tolerance_s:
@@ -83,6 +88,7 @@ def group_and_quantize(
     bpm: float,
     ticks_per_beat: int = TICKS_PER_BEAT,
     chord_tolerance_s: float = 0.04,
+    history: list[HistoryEntry] | None = None,
 ) -> list[EventGroup]:
     """Zet noten op een constant temporeel raster, geankerd op de eerste noot."""
     if not notes:
@@ -90,8 +96,24 @@ def group_and_quantize(
     if bpm <= 0:
         raise AuritabError("E_RHYTHM", "Tempo moet groter dan 0 zijn.")
 
+    history = history if history is not None else []
     tick_s = 60.0 / bpm / ticks_per_beat
     clusters = _cluster_notes(notes, chord_tolerance_s)
+    for cluster in clusters:
+        if len(cluster) > 1:
+            ids = [n.candidate_id for n in cluster]
+            history.append(
+                HistoryEntry(
+                    stage_name="cluster",
+                    input_candidate_ids=ids,
+                    output_candidate_ids=ids,
+                    action="KEEP",
+                    reason="chord_cluster",
+                    parameters={"chord_tolerance_s": chord_tolerance_s},
+                    original_event_values={"events": [note_values(n) for n in cluster]},
+                    resulting_event_values={"candidate_ids": ids},
+                )
+            )
     anchor = float(np.mean([n.onset_s for n in clusters[0]]))
 
     by_tick: dict[int, list[RawNote]] = {}
@@ -99,7 +121,22 @@ def group_and_quantize(
         onset = float(np.mean([n.onset_s for n in cluster]))
         tick = round((onset - anchor) / tick_s)
         tick = max(0, tick)
-        by_tick.setdefault(tick, []).extend(cluster)
+        existing = by_tick.setdefault(tick, [])
+        if existing:
+            input_ids = [n.candidate_id for n in cluster]
+            history.append(
+                HistoryEntry(
+                    stage_name="quantize",
+                    input_candidate_ids=input_ids,
+                    output_candidate_ids=[n.candidate_id for n in existing + cluster],
+                    action="QUANTIZE",
+                    reason="quantization_collision",
+                    parameters={"ticks_per_beat": ticks_per_beat, "tick_s": tick_s},
+                    original_event_values={"onset_s": onset},
+                    resulting_event_values={"tick": tick},
+                )
+            )
+        existing.extend(cluster)
 
     groups: list[EventGroup] = []
     for tick in sorted(by_tick):
@@ -107,7 +144,46 @@ def group_and_quantize(
         onset = anchor + tick * tick_s
         end = max(n.offset_s for n in cluster)
         dur_ticks = max(1, round((end - onset) / tick_s))
-        groups.append(EventGroup(onset_ticks=tick, dur_ticks=dur_ticks, notes=cluster))
+        groups.append(
+            EventGroup(
+                onset_ticks=tick,
+                dur_ticks=dur_ticks,
+                notes=cluster,
+                source_candidate_ids=[n.candidate_id for n in cluster],
+                onset_s=onset,
+            )
+        )
+        if len(cluster) > 1:
+            history.append(
+                HistoryEntry(
+                    stage_name="cluster",
+                    input_candidate_ids=[n.candidate_id for n in cluster],
+                    output_candidate_ids=[n.candidate_id for n in cluster],
+                    action="MERGE",
+                    reason="chord_cluster",
+                    parameters={"chord_tolerance_s": chord_tolerance_s},
+                    original_event_values={"events": [note_values(n) for n in cluster]},
+                    resulting_event_values={"onset_s": onset, "onset_ticks": tick},
+                )
+            )
+        for note in cluster:
+            history.append(
+                HistoryEntry(
+                    stage_name="quantize",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[note.candidate_id],
+                    action="QUANTIZE",
+                    reason=None,
+                    parameters={"ticks_per_beat": ticks_per_beat, "tick_s": tick_s, "anchor_s": anchor},
+                    original_event_values={
+                        "processed_onset_s": note.onset_s,
+                        "processed_offset_s": note.offset_s,
+                        "source_onset_s": note.source_onset_s,
+                        "source_offset_s": note.source_offset_s,
+                    },
+                    resulting_event_values={"onset_ticks": tick, "dur_ticks": dur_ticks},
+                )
+            )
 
     # Geen overlappende events: knip een noot af bij de volgende onset.
     for idx, group in enumerate(groups):

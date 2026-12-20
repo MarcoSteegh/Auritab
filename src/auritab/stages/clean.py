@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import replace
 
+from auritab.diagnostics import HistoryEntry, note_values
 from auritab.stages.transcribe import RawNote
 
 # Boventonen die Basic Pitch soms als aparte noot teruggeeft.
@@ -25,9 +27,59 @@ def clean_notes(
     min_duration_s: float = 0.04,
     harmonic_ratio: float = 0.6,
     onset_merge_s: float = 0.03,
+    harmonic_filter_mode: str = "legacy",
+    history: list[HistoryEntry] | None = None,
 ) -> tuple[list[RawNote], list[dict]]:
     """Filtert zwakke/korte noten, onderdrukt harmonischen en dedupliceert."""
+    if harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
+        raise ValueError("harmonic_filter_mode must be legacy, annotate_only, or disabled")
+    history = history if history is not None else []
     warnings: list[dict] = []
+    parameter_values = {
+        "min_amplitude": min_amplitude,
+        "min_duration_s": min_duration_s,
+        "harmonic_ratio": harmonic_ratio,
+        "dedupe_tolerance_s": onset_merge_s,
+        "harmonic_filter_mode": harmonic_filter_mode,
+    }
+    for index, note in enumerate(notes):
+        if not note.candidate_id:
+            identity = f"{note.onset_s:.9f}|{note.offset_s:.9f}|{note.midi}|{note.amplitude:.7f}|{index}"
+            note.candidate_id = "evt-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        if note.amplitude < min_amplitude:
+            reason = "minimum_amplitude"
+        elif note.duration_s < min_duration_s:
+            reason = "minimum_duration"
+        elif not 21 <= note.midi <= 108:
+            reason = "pitch_range"
+        else:
+            reason = None
+        if reason:
+            history.append(
+                HistoryEntry(
+                    stage_name="clean",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[],
+                    action="REJECT",
+                    reason=reason,
+                    parameters=parameter_values,
+                    original_event_values=note_values(note),
+                    resulting_event_values=None,
+                )
+            )
+        else:
+            history.append(
+                HistoryEntry(
+                    stage_name="clean",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[note.candidate_id],
+                    action="KEEP",
+                    reason=None,
+                    parameters=parameter_values,
+                    original_event_values=note_values(note),
+                    resulting_event_values=note_values(note),
+                )
+            )
     kept = [
         n
         for n in notes
@@ -53,26 +105,110 @@ def clean_notes(
             if interval in _HARMONIC_INTERVALS and note.amplitude < harmonic_ratio * lower.amplitude:
                 is_harmonic = True
                 break
-        if not is_harmonic:
+        if is_harmonic and harmonic_filter_mode == "disabled":
+            is_harmonic = False
+        if is_harmonic and harmonic_filter_mode == "annotate_only":
+            history.append(
+                HistoryEntry(
+                    stage_name="clean",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[note.candidate_id],
+                    action="KEEP",
+                    reason="suspected_harmonic",
+                    parameters=parameter_values,
+                    original_event_values=note_values(note),
+                    resulting_event_values=note_values(note),
+                )
+            )
+        if is_harmonic and harmonic_filter_mode == "legacy":
+            history.append(
+                HistoryEntry(
+                    stage_name="clean",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[],
+                    action="REJECT",
+                    reason="suspected_harmonic",
+                    parameters=parameter_values,
+                    original_event_values=note_values(note),
+                    resulting_event_values=None,
+                )
+            )
+        else:
             result.append(note)
 
     # Dedupliceer vrijwel gelijktijdige, identieke noten.
     deduped: list[RawNote] = []
     for note in result:
+        if not any(
+            entry.action == "KEEP" and entry.input_candidate_ids == [note.candidate_id] for entry in history
+        ):
+            history.append(
+                HistoryEntry(
+                    stage_name="clean",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[note.candidate_id],
+                    action="KEEP",
+                    reason=None,
+                    parameters=parameter_values,
+                    original_event_values=note_values(note),
+                    resulting_event_values=note_values(note),
+                )
+            )
         merged = False
+        if onset_merge_s <= 0:
+            deduped.append(note)
+            continue
         for idx in range(len(deduped) - 1, -1, -1):
             other = deduped[idx]
             if note.onset_s - other.onset_s > onset_merge_s:
                 break
             if note.midi == other.midi:
                 if note.amplitude > other.amplitude:
-                    deduped[idx] = replace(
+                    merged_note = replace(
                         note,
                         offset_s=max(note.offset_s, other.offset_s),
+                        source_offset_s=max(float(note.source_offset_s), float(other.source_offset_s)),
+                        raw_offset_s=max(float(note.raw_offset_s), float(other.raw_offset_s)),
                         amplitude=max(note.amplitude, other.amplitude),
+                        parent_candidate_ids=tuple(
+                            sorted(
+                                set(
+                                    note.parent_candidate_ids
+                                    + other.parent_candidate_ids
+                                    + (note.candidate_id, other.candidate_id)
+                                )
+                            )
+                        ),
                     )
                 else:
-                    deduped[idx] = replace(other, offset_s=max(note.offset_s, other.offset_s))
+                    merged_note = replace(
+                        other,
+                        offset_s=max(note.offset_s, other.offset_s),
+                        source_offset_s=max(float(note.source_offset_s), float(other.source_offset_s)),
+                        raw_offset_s=max(float(note.raw_offset_s), float(other.raw_offset_s)),
+                        parent_candidate_ids=tuple(
+                            sorted(
+                                set(
+                                    note.parent_candidate_ids
+                                    + other.parent_candidate_ids
+                                    + (note.candidate_id, other.candidate_id)
+                                )
+                            )
+                        ),
+                    )
+                deduped[idx] = merged_note
+                history.append(
+                    HistoryEntry(
+                        stage_name="clean",
+                        input_candidate_ids=[other.candidate_id, note.candidate_id],
+                        output_candidate_ids=[merged_note.candidate_id],
+                        action="MERGE",
+                        reason="duplicate",
+                        parameters=parameter_values,
+                        original_event_values={"events": [note_values(other), note_values(note)]},
+                        resulting_event_values=note_values(merged_note),
+                    )
+                )
                 merged = True
                 break
         if not merged:

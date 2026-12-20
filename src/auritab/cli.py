@@ -12,10 +12,12 @@ from typing import Any
 from auritab import __version__
 from auritab.doctor import run_doctor
 from auritab.errors import AuritabError
+from auritab.evaluation.metrics import evaluate_notes, load_predictions, load_reference_csv, write_report
+from auritab.evaluation.sweep import run_sweep
 from auritab.export.midi import write_midi
 from auritab.export.musicxml import write_musicxml
 from auritab.model.score import Score, validate_score
-from auritab.pipeline import TranscribeOptions, transcribe
+from auritab.pipeline import TranscribeOptions, transcribe, validate_options
 from auritab.util.tuning import parse_tuning
 
 EXIT_CODES = {
@@ -83,8 +85,7 @@ def _validate_options(options: TranscribeOptions) -> None:
         raise AuritabError("E_ARG", "Onset-drempel moet tussen 0 en 1 liggen.")
     if not 0.0 <= options.frame_threshold <= 1.0:
         raise AuritabError("E_ARG", "Frame-drempel moet tussen 0 en 1 liggen.")
-    if options.minimum_note_length_ms <= 0:
-        raise AuritabError("E_ARG", "Minimale nootlengte moet groter dan 0 zijn.")
+    validate_options(options)
 
 
 def _cmd_transcribe(args: argparse.Namespace) -> int:
@@ -113,10 +114,26 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
             max_fret=args.max_fret,
             max_span=args.max_span,
             title=args.title,
-            workdir=Path(args.workdir) if args.workdir else None,
+            workdir=(
+                Path(args.workdir)
+                if args.workdir
+                else (
+                    out_dir / f".{source.stem}_auritab_work"
+                    if args.diagnostics or args.save_model_output or args.save_config
+                    else None
+                )
+            ),
             onset_threshold=args.onset_threshold,
             frame_threshold=args.frame_threshold,
             minimum_note_length_ms=args.min_note_ms,
+            min_duration_s=args.min_duration_s,
+            harmonic_filter_mode=args.harmonic_filter_mode,
+            dedupe_tolerance_s=args.dedupe_tolerance_s,
+            chord_tolerance_s=args.chord_tolerance_s,
+            diagnostics=args.diagnostics,
+            save_model_output=args.save_model_output,
+            model_output_cache_path=Path(args.model_output_cache) if args.model_output_cache else None,
+            config_path=Path(args.save_config) if args.save_config else None,
         )
         _validate_options(options)
         formats = _parse_formats(args.format)
@@ -150,7 +167,12 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         write_midi(result.score, path)
         written["midi"] = str(path)
 
-    if options.workdir is None and Path(result.workdir).exists():
+    if (
+        options.workdir is not None
+        and args.workdir is None
+        and not (options.diagnostics or options.save_model_output or options.config_path)
+        and Path(result.workdir).exists()
+    ):
         shutil.rmtree(result.workdir, ignore_errors=True)
 
     score = result.score
@@ -166,6 +188,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         "time_signature": list(score.time_signature),
         "warnings": len(result.warnings),
         "files": written,
+        "diagnostics": str(result.diagnostics_dir) if result.diagnostics_dir else None,
     }
     if ndjson:
         print(json.dumps(summary, ensure_ascii=False), flush=True)
@@ -178,6 +201,8 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         print(f"  waarschuwingen : {len(result.warnings)}")
         for kind, path_text in written.items():
             print(f"  {kind:<14} : {path_text}")
+        if result.diagnostics_dir:
+            print(f"  diagnostics    : {result.diagnostics_dir}")
         for warning in result.warnings[:10]:
             print(f"  ! {warning.get('message', warning)}", file=sys.stderr)
         if len(result.warnings) > 10:
@@ -196,6 +221,150 @@ def _cmd_export(args: argparse.Namespace) -> int:
     else:  # pragma: no cover - argparse beperkt de keuzes
         raise AuritabError("E_ARG", f"Onbekend exportformaat {args.format!r}.")
     print(f"Geschreven: {out}")
+    return 0
+
+
+def _cmd_eval(args: argparse.Namespace) -> int:
+    if args.benchmark_manifest:
+        manifest_path = Path(args.benchmark_manifest)
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        reports = []
+        for entry in manifest_data.get("clips", []):
+            base = manifest_path.parent
+            reference = load_reference_csv((base / entry["reference"]).resolve())
+            if entry.get("predicted"):
+                predicted = load_predictions((base / entry["predicted"]).resolve())
+            else:
+                audio_path = (base / entry["audio"]).resolve()
+                workdir = (base / entry.get("workdir", f"work/{audio_path.stem}")).resolve()
+                options = TranscribeOptions(
+                    tuning=parse_tuning(entry.get("tuning", "eadgbe")),
+                    bpm=entry.get("bpm"),
+                    workdir=workdir,
+                    processing_stage=args.stage,
+                    diagnostics=True,
+                )
+                result = transcribe(audio_path, options)
+                predicted = load_predictions(result.diagnostics_dir / f"{args.stage}.json")
+            reports.append(
+                {
+                    "clip_id": entry.get("id", entry.get("audio", entry.get("predicted"))),
+                    "metrics": evaluate_notes(reference, predicted, tuple(args.onset_tolerance_ms)),
+                }
+            )
+        aggregate: dict[str, Any] = {}
+        for tolerance in (str(float(value)) for value in args.onset_tolerance_ms):
+            totals = {key: 0 for key in ("true_positives", "false_positives", "false_negatives")}
+            for clip in reports:
+                metrics = clip["metrics"]["metrics_by_onset_tolerance_ms"][tolerance]["onset_plus_pitch"]
+                for key in totals:
+                    totals[key] += metrics[key]
+            tp, fp, fn = totals["true_positives"], totals["false_positives"], totals["false_negatives"]
+            precision = tp / (tp + fp) if tp + fp else 0.0
+            recall = tp / (tp + fn) if tp + fn else 0.0
+            aggregate[tolerance] = {
+                **totals,
+                "precision": precision,
+                "recall": recall,
+                "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0.0,
+            }
+        report = {"schema": "auritab.benchmark/1", "clips": reports, "aggregate_micro": aggregate}
+        if Path(args.output).suffix.lower() == ".csv":
+            import csv
+
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            with Path(args.output).open("w", encoding="utf-8-sig", newline="") as stream:
+                writer = csv.DictWriter(
+                    stream,
+                    fieldnames=[
+                        "clip_id",
+                        "onset_tolerance_ms",
+                        "metric",
+                        "true_positives",
+                        "false_positives",
+                        "false_negatives",
+                        "precision",
+                        "recall",
+                        "f1",
+                    ],
+                )
+                writer.writeheader()
+                for clip in reports:
+                    for tolerance, metrics in clip["metrics"]["metrics_by_onset_tolerance_ms"].items():
+                        for metric_name in ("onset_only", "onset_plus_pitch"):
+                            writer.writerow(
+                                {
+                                    "clip_id": clip["clip_id"],
+                                    "onset_tolerance_ms": tolerance,
+                                    "metric": metric_name,
+                                    **metrics[metric_name],
+                                }
+                            )
+            report = {
+                "schema": "auritab.benchmark/1",
+                "clips": reports,
+                "aggregate_micro": aggregate,
+                "csv_written": True,
+            }
+    else:
+        if not args.reference or not args.predicted:
+            raise AuritabError("E_ARG", "Gebruik --reference en --predicted, of --benchmark-manifest.")
+        reference = load_reference_csv(Path(args.reference))
+        predicted = load_predictions(Path(args.predicted))
+        report = evaluate_notes(
+            reference, predicted, tuple(args.onset_tolerance_ms), audio_duration_s=args.audio_duration_s
+        )
+    write_report(report, Path(args.output))
+    sections = report.get("metrics_by_onset_tolerance_ms", {})
+    if sections:
+        print(
+            f"Referenties: {report['reference_note_count']} | "
+            f"voorspellingen: {report['predicted_note_count']}"
+        )
+        for tolerance, metrics in sections.items():
+            score = metrics["onset_plus_pitch"]
+            print(
+                f"±{tolerance} ms  P={score['precision']:.3f} R={score['recall']:.3f} "
+                f"F1={score['f1']:.3f} TP={score['true_positives']} FP={score['false_positives']} "
+                f"FN={score['false_negatives']}"
+            )
+    else:
+        print(f"Benchmarkclips geëvalueerd: {len(report['clips'])}")
+        for tolerance, score in report.get("aggregate_micro", {}).items():
+            print(
+                f"micro ±{tolerance} ms  P={score['precision']:.3f} "
+                f"R={score['recall']:.3f} F1={score['f1']:.3f}"
+            )
+    print(f"Rapport: {args.output}")
+    return 0
+
+
+def _cmd_sweep(args: argparse.Namespace) -> int:
+    config = json.loads(Path(args.config).read_text(encoding="utf-8")) if args.config else {}
+    options = TranscribeOptions(
+        tuning=parse_tuning(config.get("tuning", "eadgbe")),
+        capo=int(config.get("capo", 0)),
+        bpm=config.get("bpm"),
+        time_signature=tuple(config.get("time_signature", [4, 4])),
+        minimum_note_length_ms=float(config.get("minimum_note_length_ms", 127.7)),
+        onset_threshold=float(config.get("onset_threshold", 0.5)),
+        frame_threshold=float(config.get("frame_threshold", 0.3)),
+        min_duration_s=float(config.get("min_duration_s", 0.04)),
+        min_amplitude=float(config.get("min_amplitude", 0.10)),
+        harmonic_filter_mode=config.get("harmonic_filter_mode", "legacy"),
+        dedupe_tolerance_s=float(config.get("dedupe_tolerance_s", 0.03)),
+        chord_tolerance_s=float(config.get("chord_tolerance_s", 0.04)),
+    )
+    report = run_sweep(
+        Path(args.audio),
+        Path(args.reference),
+        options,
+        Path(args.output),
+        cache_model_output=not args.no_cache,
+        interactions=not args.no_interactions,
+    )
+    print(f"Experimenten: {len(report['results'])}; cache gevalideerd: {report['cache_verified']}")
+    print(f"Rapport: {args.output}")
     return 0
 
 
@@ -235,12 +404,33 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Gitaar uit mix isoleren (fase M2; nog niet beschikbaar)",
     )
-    t.add_argument("--min-amplitude", type=float, default=0.10, help="Minimale nootamplitude (0-1)")
+    t.add_argument("--min-amplitude", type=float, default=0.10, help="Minimale modelamplitude (0-1)")
+    t.add_argument("--min-duration-s", type=float, default=0.04, help="Minimale eventduur in seconden")
+    t.add_argument(
+        "--harmonic-filter-mode", choices=["legacy", "annotate_only", "disabled"], default="legacy"
+    )
+    t.add_argument("--dedupe-tolerance-s", type=float, default=0.03)
+    t.add_argument("--chord-tolerance-s", type=float, default=0.04)
+    t.add_argument("--diagnostics", action="store_true", help="Bewaar per-stage diagnostics")
+    t.add_argument(
+        "--save-model-output", action="store_true", help="Bewaar modelactivaties als gecomprimeerde NPZ"
+    )
+    t.add_argument(
+        "--model-output-cache", default=None, help="Herdecodeer activaties uit eerder geverifieerde NPZ"
+    )
+    t.add_argument("--save-config", default=None, help="Sla effectieve experimentconfiguratie op als JSON")
     t.add_argument("--max-fret", type=int, default=22, help="Hoogste fret op de hals")
     t.add_argument("--max-span", type=int, default=4, help="Maximale fretspanne per greep")
     t.add_argument("--onset-threshold", type=float, default=0.5, help="Basic Pitch onset-drempel")
     t.add_argument("--frame-threshold", type=float, default=0.3, help="Basic Pitch frame-drempel")
-    t.add_argument("--min-note-ms", type=float, default=127.7, help="Minimale nootlengte in ms")
+    t.add_argument(
+        "--min-note-ms",
+        "--minimum-note-length-ms",
+        dest="min_note_ms",
+        type=float,
+        default=127.7,
+        help="Minimale nootlengte in ms",
+    )
     t.add_argument("--progress", choices=["ndjson"], default=None, help="Machineleesbare voortgang op stdout")
     t.add_argument("--workdir", default=None, help="Werkmap voor tussenbestanden (blijft bewaard)")
     t.set_defaults(func=_cmd_transcribe)
@@ -250,6 +440,29 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--format", required=True, choices=["musicxml", "midi"], help="Uitvoerformaat")
     e.add_argument("--out", required=True, help="Pad van het uitvoerbestand")
     e.set_defaults(func=_cmd_export)
+
+    e = sub.add_parser("eval", help="Evalueer voorspellingen tegen referentie of benchmarkmanifest.")
+    e.add_argument("--reference", help="Referentie-CSV met onset_s, offset_s, midi_pitch")
+    e.add_argument("--predicted", help="Voorspellingen in CSV/JSON, incl. diagnostics raw_notes.json")
+    e.add_argument("--benchmark-manifest", help="JSON-manifest voor meerdere clips")
+    e.add_argument("--onset-tolerance-ms", type=float, nargs="+", default=[10.0, 25.0, 50.0])
+    e.add_argument("--audio-duration-s", type=float, default=None)
+    e.add_argument(
+        "--stage",
+        choices=["raw_notes", "cleaned_notes", "quantized_notes", "assigned_notes"],
+        default="raw_notes",
+    )
+    e.add_argument("--output", default="evaluation.json")
+    e.set_defaults(func=_cmd_eval)
+
+    s = sub.add_parser("sweep", help="Draai reproduceerbare parameterablations.")
+    s.add_argument("--audio", required=True)
+    s.add_argument("--reference", required=True)
+    s.add_argument("--config", help="JSON-baselineconfiguratie")
+    s.add_argument("--output", default="sweep.json")
+    s.add_argument("--no-cache", action="store_true")
+    s.add_argument("--no-interactions", action="store_true")
+    s.set_defaults(func=_cmd_sweep)
 
     d = sub.add_parser("doctor", help="Controleer de omgeving (Python, ffmpeg, modellen).")
     d.set_defaults(func=_cmd_doctor)

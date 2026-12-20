@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import soundfile as sf
 
 from auritab.errors import AuritabError
 from auritab.util.audio import decode_audio, load_mono, trim_silence, write_wav
@@ -22,6 +23,9 @@ class IngestResult:
     sample_rate: int
     trimmed_start_s: float
     trimmed_end_s: float
+    edge_padding_s: float = EDGE_PAD_S
+    decoded_duration_s: float = 0.0
+    audio_metadata: dict = field(default_factory=dict)
     warnings: list[dict] = field(default_factory=list)
 
 
@@ -39,6 +43,8 @@ def ingest(
     decode_audio(audio_path, decoded, sample_rate=sample_rate)
 
     samples, sr = load_mono(decoded)
+    decoded_info = sf.info(str(decoded))
+    decoded_duration_s = len(samples) / sr
     trimmed, start_s, end_s = trim_silence(samples, sr)
     warnings: list[dict] = []
 
@@ -68,5 +74,19 @@ def ingest(
         sample_rate=sr,
         trimmed_start_s=start_s,
         trimmed_end_s=end_s,
+        edge_padding_s=EDGE_PAD_S,
+        decoded_duration_s=decoded_duration_s,
+        audio_metadata={
+            "decoded_sample_rate_hz": int(sr),
+            "decoded_channels": int(decoded_info.channels),
+            "decoded_frames": int(decoded_info.frames),
+            "decoded_duration_s": decoded_duration_s,
+            "trimmed_start_s": start_s,
+            "trimmed_end_s": end_s,
+            "trimmed_duration_s": duration,
+            "edge_padding_s": EDGE_PAD_S,
+            "model_audio_duration_s": duration + 2 * EDGE_PAD_S,
+            "sample_subtype": decoded_info.subtype,
+        },
         warnings=warnings,
     )

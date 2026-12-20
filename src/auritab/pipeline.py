@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+from auritab.diagnostics import HistoryEntry, note_values, write_diagnostics, write_json
 from auritab.errors import AuritabError
 from auritab.model.score import Score, validate_score
 from auritab.stages.clean import clean_notes
@@ -24,6 +28,57 @@ from auritab.stages.transcribe import transcribe_notes
 from auritab.util.tuning import Tuning
 
 ProgressCallback = Callable[[str, float, str], None]
+
+
+def _write_empty_diagnostics(
+    workdir: Path,
+    source: Path,
+    audio_metadata: dict[str, Any],
+    options: TranscribeOptions,
+    history: list[HistoryEntry],
+    input_path: Path | None = None,
+    *,
+    raw_notes: list[Any] | None = None,
+    cleaned_notes: list[Any] | None = None,
+) -> Path:
+    empty_parameters = {
+        "minimum_note_length_ms": options.minimum_note_length_ms,
+        "onset_threshold": options.onset_threshold,
+        "frame_threshold": options.frame_threshold,
+        "min_duration_s": options.min_duration_s,
+        "min_amplitude": options.min_amplitude,
+        "harmonic_filter_mode": options.harmonic_filter_mode,
+        "dedupe_tolerance_s": options.dedupe_tolerance_s,
+        "chord_tolerance_s": options.chord_tolerance_s,
+    }
+    if options.config_path is not None:
+        empty_parameters["tuning"] = ",".join(options.tuning.note_names())
+        empty_parameters["capo"] = options.capo
+        empty_parameters["bpm"] = options.bpm
+        empty_parameters["time_signature"] = list(options.time_signature)
+        empty_parameters["sample_rate_hz"] = options.sample_rate
+        write_json(Path(options.config_path), empty_parameters)
+    return write_diagnostics(
+        workdir,
+        run_metadata={
+            "schema": "auritab.diagnostics/1",
+            "audio_path": str(source.resolve()),
+            "audio_sha256": hashlib.sha256(input_path.read_bytes()).hexdigest() if input_path else None,
+            "parameters": empty_parameters,
+            "status": "no_events",
+        },
+        audio_metadata=audio_metadata,
+        raw_notes=raw_notes or [],
+        cleaned_notes=cleaned_notes or [],
+        clustered_notes=[],
+        quantized_notes=[],
+        assigned_notes=[],
+        history=history,
+        stage_summary={
+            "candidate_counts": {"raw": len(raw_notes or []), "cleaned": len(cleaned_notes or [])},
+            "rejection_counts": {},
+        },
+    )
 
 
 @dataclass(slots=True)
@@ -42,8 +97,16 @@ class TranscribeOptions:
     sample_rate: int = 22050
     onset_threshold: float = 0.5
     frame_threshold: float = 0.3
-    # Basic Pitch's eigen standaard: kortere fragmenten zijn meestal ruis.
+    # Existing defaults are intentionally preserved for compatibility.
     minimum_note_length_ms: float = 127.7
+    harmonic_filter_mode: str = "legacy"
+    dedupe_tolerance_s: float = 0.03
+    chord_tolerance_s: float = 0.04
+    diagnostics: bool = False
+    save_model_output: bool = False
+    model_output_cache_path: Path | None = None
+    config_path: Path | None = None
+    processing_stage: str = "full"
     workdir: Path | None = None
 
 
@@ -56,6 +119,27 @@ class TranscribeResult:
     events: int
     timings_s: dict[str, float] = field(default_factory=dict)
     warnings: list[dict] = field(default_factory=list)
+    diagnostics_dir: Path | None = None
+
+
+def validate_options(options: TranscribeOptions) -> None:
+    for name, value in (
+        ("min_amplitude", options.min_amplitude),
+        ("onset_threshold", options.onset_threshold),
+        ("frame_threshold", options.frame_threshold),
+    ):
+        if not 0.0 <= value <= 1.0:
+            raise AuritabError("E_ARG", f"{name} moet tussen 0 en 1 liggen.")
+    for name, value in (
+        ("minimum_note_length_ms", options.minimum_note_length_ms),
+        ("min_duration_s", options.min_duration_s),
+        ("dedupe_tolerance_s", options.dedupe_tolerance_s),
+        ("chord_tolerance_s", options.chord_tolerance_s),
+    ):
+        if value < 0:
+            raise AuritabError("E_ARG", f"{name} mag niet negatief zijn.")
+    if options.harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
+        raise AuritabError("E_ARG", "harmonic_filter_mode moet legacy, annotate_only of disabled zijn.")
 
 
 def _noop(_stage: str, _pct: float, _message: str) -> None:
@@ -69,6 +153,7 @@ def transcribe(
 ) -> TranscribeResult:
     """Audio -> Score. Gooit AuritabError met een stabiele code bij fouten."""
     emit = progress or _noop
+    validate_options(options)
     source = Path(audio_path)
     if not source.exists():
         raise AuritabError("E_INPUT", f"Bestand bestaat niet: {source}")
@@ -102,16 +187,42 @@ def transcribe(
         warnings: list[dict] = list(ingested.warnings)
         t = mark("ingest", t)
 
-        # 1. Notendetectie
+        # 1. Notendetectie. Basic Pitch times are relative to padded model audio.
         emit("transcribe", 0.10, "Noten herkennen...")
+        history: list[HistoryEntry] = []
+        model_output_path = (
+            workdir / "diagnostics" / "model_activations.npz" if options.save_model_output else None
+        )
+        source_time_offset_s = ingested.trimmed_start_s - ingested.edge_padding_s
         raw_notes = transcribe_notes(
             ingested.wav_path,
             onset_threshold=options.onset_threshold,
             frame_threshold=options.frame_threshold,
             minimum_note_length_ms=options.minimum_note_length_ms,
+            source_time_offset_s=source_time_offset_s,
+            model_output_path=model_output_path,
+            model_output_cache_path=options.model_output_cache_path,
+            cache_allowed=options.model_output_cache_path is not None,
         )
+        for note in raw_notes:
+            history.append(
+                HistoryEntry(
+                    stage_name="detector",
+                    input_candidate_ids=[],
+                    output_candidate_ids=[note.candidate_id],
+                    action="KEEP",
+                    reason=None,
+                    parameters={"detection_source": "basic_pitch"},
+                    original_event_values=None,
+                    resulting_event_values=note_values(note),
+                )
+            )
         t = mark("transcribe", t)
         if not raw_notes:
+            if options.diagnostics:
+                _write_empty_diagnostics(
+                    workdir, source, ingested.audio_metadata, options, history, input_path=source
+                )
             raise AuritabError("E_NO_NOTES", "Geen noten gevonden in de opname.")
 
         # 2. Opschonen
@@ -120,10 +231,24 @@ def transcribe(
             raw_notes,
             min_amplitude=options.min_amplitude,
             min_duration_s=options.min_duration_s,
+            onset_merge_s=options.dedupe_tolerance_s,
+            harmonic_filter_mode=options.harmonic_filter_mode,
+            history=history,
         )
         warnings.extend(clean_warnings)
         t = mark("clean", t)
         if not notes:
+            if options.diagnostics:
+                _write_empty_diagnostics(
+                    workdir,
+                    source,
+                    ingested.audio_metadata,
+                    options,
+                    history,
+                    input_path=source,
+                    raw_notes=raw_notes,
+                    cleaned_notes=notes,
+                )
             raise AuritabError("E_NO_NOTES", "Geen bruikbare noten over na opschonen.")
 
         # 3. Tempo en kwantisatie
@@ -134,7 +259,9 @@ def transcribe(
         else:
             tempo = estimate_tempo(ingested.wav_path, notes)
             tempo_estimated = True
-        groups = group_and_quantize(notes, tempo)
+        groups = group_and_quantize(
+            notes, tempo, chord_tolerance_s=options.chord_tolerance_s, history=history
+        )
         t = mark("rhythm", t)
 
         # 4. Snaar/fret-toewijzing
@@ -147,6 +274,7 @@ def transcribe(
                 max_fret=options.max_fret,
                 max_span=options.max_span,
             ),
+            history=history,
         )
         t = mark("fret", t)
         if not fretted:
@@ -176,9 +304,164 @@ def transcribe(
             warnings=warnings,
         )
         validate_score(score)
+        diagnostics_dir: Path | None = None
+        if options.diagnostics or options.save_model_output or options.config_path:
+            audio_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+            config = {
+                "tuning": ",".join(options.tuning.note_names()),
+                "capo": options.capo,
+                "minimum_note_length_ms": options.minimum_note_length_ms,
+                "onset_threshold": options.onset_threshold,
+                "frame_threshold": options.frame_threshold,
+                "min_duration_s": options.min_duration_s,
+                "min_amplitude": options.min_amplitude,
+                "harmonic_filter_mode": options.harmonic_filter_mode,
+                "dedupe_tolerance_s": options.dedupe_tolerance_s,
+                "chord_tolerance_s": options.chord_tolerance_s,
+                "bpm": options.bpm,
+                "time_signature": list(options.time_signature),
+                "sample_rate_hz": options.sample_rate,
+            }
+            by_id = {note.candidate_id: note for note in notes}
+            clustered = [
+                [
+                    by_id[candidate_id]
+                    for candidate_id in (group.source_candidate_ids or [])
+                    if candidate_id in by_id
+                ]
+                for group in groups
+            ]
+            quantized_records = [
+                {
+                    "onset_ticks": group.onset_ticks,
+                    "duration_ticks": group.dur_ticks,
+                    "onset_s": group.onset_s,
+                    "candidate_ids": group.source_candidate_ids or [],
+                    "events": [note_values(note) for note in group.notes],
+                }
+                for group in groups
+            ]
+            assigned_records: list[dict] = []
+            source_groups = {group.onset_ticks: list(group.notes) for group in groups}
+            assigned_candidate_ids: set[str] = set()
+            for fretted_group in fretted:
+                source_notes = source_groups.get(fretted_group.onset_ticks, [])
+                for assigned_note in fretted_group.notes:
+                    source_note = next((n for n in source_notes if n.midi == assigned_note.midi), None)
+                    record = {
+                        "onset_ticks": fretted_group.onset_ticks,
+                        "duration_ticks": fretted_group.dur_ticks,
+                        "midi_pitch": assigned_note.midi,
+                        "string": assigned_note.string,
+                        "fret": assigned_note.fret,
+                        "candidate_id": source_note.candidate_id if source_note else None,
+                        "source_onset_s": source_note.source_onset_s if source_note else None,
+                        "source_offset_s": source_note.source_offset_s if source_note else None,
+                    }
+                    assigned_records.append(record)
+                    if source_note is not None:
+                        source_notes.remove(source_note)
+                        assigned_candidate_ids.add(source_note.candidate_id)
+                        history.append(
+                            HistoryEntry(
+                                stage_name="fret",
+                                input_candidate_ids=[source_note.candidate_id],
+                                output_candidate_ids=[source_note.candidate_id],
+                                action="KEEP",
+                                reason=None,
+                                parameters={"max_fret": options.max_fret, "max_span": options.max_span},
+                                original_event_values=note_values(source_note),
+                                resulting_event_values=record,
+                            )
+                        )
+            for warning in fret_warnings:
+                if warning.get("kind") == "note-out-of-range":
+                    for group in groups:
+                        if group.onset_ticks == warning.get("onset_ticks"):
+                            for note in group.notes:
+                                if not any(
+                                    entry.reason == "outside_fretboard"
+                                    and note.candidate_id in entry.input_candidate_ids
+                                    for entry in history
+                                ):
+                                    history.append(
+                                        HistoryEntry(
+                                            stage_name="fret",
+                                            input_candidate_ids=[note.candidate_id],
+                                            output_candidate_ids=[],
+                                            action="UNPLAYABLE",
+                                            reason="outside_fretboard",
+                                            parameters={"max_fret": options.max_fret, "capo": options.capo},
+                                            original_event_values=note_values(note),
+                                            resulting_event_values=None,
+                                        )
+                                    )
+            for group in groups:
+                for note in group.notes:
+                    if note.candidate_id not in assigned_candidate_ids and not any(
+                        entry.action == "UNPLAYABLE" and note.candidate_id in entry.input_candidate_ids
+                        for entry in history
+                    ):
+                        history.append(
+                            HistoryEntry(
+                                stage_name="fret",
+                                input_candidate_ids=[note.candidate_id],
+                                output_candidate_ids=[],
+                                action="UNPLAYABLE",
+                                reason="unplayable_chord",
+                                parameters={"max_fret": options.max_fret, "max_span": options.max_span},
+                                original_event_values=note_values(note),
+                                resulting_event_values=None,
+                            )
+                        )
+            stage_summary: dict[str, Any] = {
+                "candidate_counts": {
+                    "raw": len(raw_notes),
+                    "cleaned": len(notes),
+                    "clustered": sum(len(c) for c in clustered),
+                    "quantized_groups": len(groups),
+                    "assigned_notes": len(assigned_records),
+                },
+                "rejection_counts": {},
+            }
+            for entry in history:
+                if entry.action in {"REJECT", "UNPLAYABLE"}:
+                    key = entry.reason or "unknown"
+                    stage_summary["rejection_counts"][key] = stage_summary["rejection_counts"].get(
+                        key, 0
+                    ) + len(entry.input_candidate_ids)
+            if options.config_path is not None:
+                write_json(Path(options.config_path), config)
+            diagnostics_dir = write_diagnostics(
+                workdir,
+                run_metadata={
+                    "schema": "auritab.diagnostics/1",
+                    "created_utc": datetime.now(UTC).isoformat(),
+                    "auritab_version": "0.1.0",
+                    "audio_path": str(source.resolve()),
+                    "audio_sha256": audio_hash,
+                    "tempo_bpm": tempo,
+                    "tempo_estimated": tempo_estimated,
+                    "parameters": config,
+                    "basic_pitch_model_output": "model_activations.npz"
+                    if options.save_model_output
+                    else None,
+                    "basic_pitch_model_output_keys": ["note", "onset", "contour"],
+                    "basic_pitch_decoded_events_key": "predict tuple element 3",
+                    "basic_pitch_notes_semantics": "decoded events only; no evidence for absent candidates",
+                },
+                audio_metadata=ingested.audio_metadata,
+                raw_notes=raw_notes,
+                cleaned_notes=notes,
+                clustered_notes=clustered,
+                quantized_notes=quantized_records,
+                assigned_notes=assigned_records,
+                history=history,
+                stage_summary=stage_summary,
+            )
         timings["total"] = round(time.perf_counter() - started, 3)
     except Exception:
-        if owns_workdir:
+        if owns_workdir and not options.diagnostics:
             shutil.rmtree(workdir, ignore_errors=True)
         raise
 
@@ -191,4 +474,5 @@ def transcribe(
         events=len(fretted),
         timings_s=timings,
         warnings=warnings,
+        diagnostics_dir=diagnostics_dir,
     )

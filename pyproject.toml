@@ -37,6 +37,10 @@ dev = [
   "pytest>=8.0",
   "ruff>=0.14",
 ]
+evaluation = [
+  "mir-eval>=0.8.2",
+  "scipy>=1.11",
+]
 
 [project.scripts]
 auritab = "auritab.cli:main"
