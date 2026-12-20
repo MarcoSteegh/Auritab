@@ -6,7 +6,9 @@ every other column has a sensible default.
 
 Columns (see tests/reference/auritab_ref_template.csv):
     part           : part role (lead, rhythm, unknown) - default "unknown"
-    sequence_index : event order within a part - default 0
+    sequence_index : event order within a part. When the column is absent every
+                     row gets the next index per part; equal explicit values form
+                     one chord; empty values in a present column are an error
     measure        : 0-based measure index - default None
     midi_pitch     : MIDI note number - optional, validated against string/fret
     string         : string index (0 = highest E) - required
@@ -58,16 +60,40 @@ def import_tab_csv(
     groups: dict[str, dict[int, dict[str, Any]]] = defaultdict(dict)
 
     with path.open(encoding="utf-8-sig", newline="") as stream:
-        filtered_lines = (line for line in stream if not line.lstrip().startswith("#"))
-        reader = csv.DictReader(filtered_lines)
+        # Bewaar de fysiekeregelnummers zodat foutmeldingen naar de echte regel wijzen,
+        # ook wanneer commentaarregels worden overgeslagen.
+        numbered_lines = [
+            (line_number, line)
+            for line_number, line in enumerate(stream, 1)
+            if not line.lstrip().startswith("#")
+        ]
+        reader = csv.DictReader(line for _, line in numbered_lines)
+        line_numbers = [line_number for line_number, _ in numbered_lines]
+        has_sequence_column = "sequence_index" in (reader.fieldnames or [])
+        next_sequence: dict[str, int] = defaultdict(int)
 
-        for row_num, row in enumerate(reader, 2):
+        for offset, row in enumerate(reader):
+            row_num = line_numbers[offset + 1] if offset + 1 < len(line_numbers) else offset + 2
             part = (row.get("part") or "unknown").strip().lower() or "unknown"
 
-            try:
-                seq = int(row.get("sequence_index") or 0)
-            except (ValueError, TypeError) as exc:
-                raise ValueError(f"Row {row_num}: 'sequence_index' moet een geheel getal zijn") from exc
+            if not has_sequence_column:
+                # Geen kolom: elke regel is een opeenvolgend event binnen de part.
+                seq = next_sequence[part]
+                next_sequence[part] += 1
+            else:
+                sequence_value = row.get("sequence_index")
+                if sequence_value in (None, ""):
+                    raise ValueError(
+                        f"Row {row_num}: 'sequence_index' is leeg. Vul alle regels in of "
+                        "verwijder de hele kolom voor automatische nummering."
+                    )
+                try:
+                    seq = int(sequence_value)
+                except (ValueError, TypeError) as exc:
+                    raise ValueError(
+                        f"Row {row_num}: 'sequence_index' moet een geheel getal zijn, "
+                        f"kreeg: {sequence_value!r}"
+                    ) from exc
 
             measure_value = row.get("measure")
             try:

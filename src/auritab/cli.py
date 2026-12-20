@@ -29,7 +29,9 @@ from auritab.reference.pdf import (
     inspect_pdf,
     write_extraction_previews,
     write_inspection,
+    write_pdf_summary,
 )
+from auritab.reference.preview import render_ascii
 from auritab.reference.sequence import format_alignment, load_sequence_predictions
 from auritab.util.tuning import parse_tuning
 
@@ -389,6 +391,7 @@ def _cmd_reference_inspect_pdf(args: argparse.Namespace) -> int:
     except PdfInspectionError as exc:
         raise AuritabError("E_ARG", str(exc)) from exc
     write_inspection(report, Path(args.out_dir))
+    extraction = None
     if args.extract_tab:
         draft, extraction = extract_six_line_tab_draft(
             report, tuning=args.tuning, capo=args.capo, max_fret=args.max_fret
@@ -423,6 +426,7 @@ def _cmd_reference_inspect_pdf(args: argparse.Namespace) -> int:
             if extraction["supported"]
             else "No supported six-line TAB layout; empty unverified draft written."
         )
+    write_pdf_summary(report, Path(args.out_dir), extraction=extraction, max_fret=args.max_fret)
     for page in report["pages"]:
         print(
             f"page {page['page']}: {page['classification']}; "
@@ -449,6 +453,20 @@ def _cmd_reference_import_csv(args: argparse.Namespace) -> int:
     save_reference(reference, Path(args.output))
     event_count = sum(len(part.events) for part in reference.parts)
     print(f"Reference events: {event_count}; status={reference.validation_status}")
+    return 0
+
+
+def _cmd_reference_preview(args: argparse.Namespace) -> int:
+    data = json.loads(Path(args.reference).read_text(encoding="utf-8"))
+    score = ReferenceScore.from_dict(data)
+    text = render_ascii(score, part=args.part, events_per_line=args.events_per_line)
+    if args.output:
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text, encoding="utf-8")
+        print(f"ASCII preview: {output}")
+    else:
+        print(text, end="")
     return 0
 
 
@@ -623,6 +641,13 @@ def build_parser() -> argparse.ArgumentParser:
     rc.add_argument("--fingering-type", default="unknown")
     rc.add_argument("--mark-verified", action="store_true")
     rc.set_defaults(func=_cmd_reference_import_csv)
+    rp = rs.add_parser("preview", help="Leesbare ASCII-tab op eventvolgorde (geen ritme).")
+    rp.add_argument("--reference", required=True, help="Reference JSON (auritab.reference/1)")
+    rp.add_argument("--part", help="Part-id of rol; standaard alle partijen")
+    rp.add_argument("--format", choices=["ascii"], default="ascii")
+    rp.add_argument("--output", help="Schrijf de preview naar dit bestand in plaats van stdout")
+    rp.add_argument("--events-per-line", type=int, default=8)
+    rp.set_defaults(func=_cmd_reference_preview)
     rm = rs.add_parser("validate-manifest", help="Controleer manifestvelden, splits en audio hashes.")
     rm.add_argument("manifest")
     rm.set_defaults(func=_cmd_reference_validate_manifest)

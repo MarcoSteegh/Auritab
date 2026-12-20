@@ -87,7 +87,7 @@ Alleen `string` en `fret` zijn verplicht. Overige kolommen zijn optioneel:
 | Kolom | Betekenis | Default |
 |---|---|---|
 | `part` | partij (`lead`, `rhythm`, ...) | `unknown` |
-| `sequence_index` | volgorde binnen de part; zelfde waarde = akkoord | `0` |
+| `sequence_index` | volgorde binnen de part; zelfde waarde = akkoord | automatisch oplopend per part als de kolom ontbreekt |
 | `measure` | 0-based maatnummer | `None` |
 | `midi_pitch` | expliciete MIDI-pitch; wordt gecontroleerd tegen stemming/snaar/fret/capo | berekend |
 | `onset_s`, `offset_s` | eventtijd in seconden | `None` |
@@ -101,6 +101,14 @@ Een expliciete `midi_pitch` die niet overeenkomt met de berekende waarde is een 
 Meerdere regels met dezelfde `(part, sequence_index)` vormen één event. Als die regels
 tegenstrijdige `measure`/`onset_s`/`offset_s`/`confidence` hebben, faalt de import met een
 duidelijke melding.
+
+Gedrag van `sequence_index`:
+
+- **Kolom ontbreekt volledig** → elke regel krijgt de volgende index binnen zijn part, dus
+  losse events in bestandsvolgorde (niet één groot akkoord).
+- **Expliciete gelijke waarde** → die regels worden één akkoord/dubbelgreep.
+- **Kolom bestaat maar een waarde is leeg** → `ValueError` met het fysieke regelnummer;
+  vul alle regels in of verwijder de hele kolom.
 
 ## Compatibiliteit met de bestaande timing-evaluator
 

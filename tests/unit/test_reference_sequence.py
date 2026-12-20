@@ -99,6 +99,65 @@ def test_partial_chord_gets_no_exact_credit():
     assert report["edit_distance"] == 1
 
 
+def test_pitch_error_histogram_classifies_signed_deltas():
+    report = align_sequences(
+        [ev(60)] * 6,
+        [ev(61), ev(58), ev(62), ev(67), ev(72), ev(73)],
+    )
+    histogram = report["pitch_error_histogram"]
+
+    assert histogram["semitone_1"] == 1  # +1
+    assert histogram["semitone_2"] == 2  # -2 en +2
+    assert histogram["seventh_7"] == 1  # +7
+    assert histogram["octave_multiple_12"] == 1  # +12
+    assert histogram["other"] == 1  # +13
+    assert report["pitch_error_signed_deltas"] == {
+        "1": 1,
+        "-2": 1,
+        "2": 1,
+        "7": 1,
+        "12": 1,
+        "13": 1,
+    }
+
+
+def test_pitch_error_histogram_counts_exact_notes():
+    report = align_sequences([ev(60, 64)], [ev(60, 64)])
+
+    assert report["pitch_error_histogram"]["exact"] == 2
+    assert report["pitch_error_signed_deltas"] == {}
+
+
+def test_polyphonic_substitutions_are_classified_separately():
+    report = align_sequences(
+        [{"notes": [note(60), note(64)]}],
+        [{"notes": [note(60), note(67)]}],
+    )
+
+    assert report["pitch_error_histogram"]["polyphonic_substitution"] == 1
+    assert report["pitch_error_signed_deltas"] == {}
+
+
+def test_fingering_only_difference_is_not_a_pitch_error():
+    report = align_sequences(
+        [{"notes": [note(60, 3, 0)]}],
+        [{"notes": [note(60, 2, 5)]}],
+        pitch_only=False,
+    )
+
+    assert report["pitch_error_histogram"]["fingering_only"] == 1
+    assert report["pitch_error_signed_deltas"] == {}
+
+
+def test_legacy_octave_and_semitone_errors_are_preserved():
+    report = align_sequences([ev(60), ev(60)], [ev(72), ev(61)])
+
+    assert report["octave_errors"] == 1
+    assert report["semitone_errors"] == 1
+    assert report["pitch_error_histogram"]["octave_multiple_12"] == 1
+    assert report["pitch_error_histogram"]["semitone_1"] == 1
+
+
 def test_fingering_comparison_when_pitch_only_is_disabled():
     ref = [{"notes": [note(60, 3, 0)]}]
     different = [{"notes": [note(60, 2, 5)]}]

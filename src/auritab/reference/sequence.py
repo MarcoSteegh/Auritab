@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -102,6 +103,81 @@ def _substitution(ref: SequenceToken, pred: SequenceToken, pitch_only: bool) -> 
     return 1, "SUB"
 
 
+def _pitch_error_bucket(delta: int) -> str:
+    """Classificeer een getekende MIDI-afwijking (predicted - reference)."""
+    if delta == 0:
+        return "exact"
+    if abs(delta) == 1:
+        return "semitone_1"
+    if abs(delta) == 2:
+        return "semitone_2"
+    if abs(delta) == 7:
+        return "seventh_7"
+    if delta % 12 == 0:
+        return "octave_multiple_12"
+    return "other"
+
+
+def _multiset_intersection(first: Iterable[int], second: Iterable[int]) -> list[int]:
+    """Pitch-overlap zonder hergebruik: elke noot telt min(count_first, count_second)."""
+    common = Counter(first) & Counter(second)
+    return sorted(common.elements())
+
+
+def align_coverage(reference: Iterable[Any], predicted: Iterable[Any]) -> dict[str, Any]:
+    """Monotone alignment die gedeeltelijke akkoordoverlap toestaat.
+
+    Anders dan ``align_sequences`` (exacte events, eenheidskosten) maximaliseert
+    deze DP het totale aantal gematchte noten via multiset-intersectie. Elke
+    referentie- en predictie-event wordt hooguit één keer gekoppeld, dus een
+    predicted note kan niet voor meerdere reference notes tellen.
+    """
+    refs = [x if isinstance(x, SequenceToken) else SequenceToken.from_event(x) for x in reference]
+    preds = [x if isinstance(x, SequenceToken) else SequenceToken.from_event(x) for x in predicted]
+    m, n = len(refs), len(preds)
+    dp = [[0] * (n + 1) for _ in range(m + 1)]
+    choice: list[list[str | None]] = [[None] * (n + 1) for _ in range(m + 1)]
+    for i in range(1, m + 1):
+        for j in range(1, n + 1):
+            overlap = len(_multiset_intersection(refs[i - 1].pitches, preds[j - 1].pitches))
+            options = [(dp[i - 1][j], "skip_reference"), (dp[i][j - 1], "skip_prediction")]
+            if overlap:
+                options.append((dp[i - 1][j - 1] + overlap, "pair"))
+            value, operation = max(options, key=lambda item: (item[0], item[1] == "pair"))
+            dp[i][j] = value
+            choice[i][j] = operation
+    pairs = []
+    i, j = m, n
+    while i and j:
+        operation = choice[i][j]
+        if operation == "pair":
+            matched = _multiset_intersection(refs[i - 1].pitches, preds[j - 1].pitches)
+            pairs.append(
+                {
+                    "reference_index": i - 1,
+                    "prediction_index": j - 1,
+                    "reference_pitches": list(refs[i - 1].pitches),
+                    "predicted_pitches": list(preds[j - 1].pitches),
+                    "matched_pitches": matched,
+                    "reference_candidate_ids": list(refs[i - 1].candidate_ids),
+                    "prediction_candidate_ids": list(preds[j - 1].candidate_ids),
+                }
+            )
+            i -= 1
+            j -= 1
+        elif operation == "skip_reference":
+            i -= 1
+        else:
+            j -= 1
+    pairs.reverse()
+    return {
+        "pairs": pairs,
+        "matched_note_count": sum(len(pair["matched_pitches"]) for pair in pairs),
+        "reference_note_count": sum(len(token.pitches) for token in refs),
+        "predicted_note_count": sum(len(token.pitches) for token in preds),
+    }
+
+
 def align_sequences(
     reference: Iterable[Any], predicted: Iterable[Any], *, pitch_only: bool = True, weighted: bool = False
 ) -> dict[str, Any]:
@@ -162,10 +238,22 @@ def align_sequences(
     exact = 0
     longest = run = 0
     string_matches = fret_matches = joint_matches = 0
+    pitch_error_histogram = {
+        "exact": 0,
+        "semitone_1": 0,
+        "semitone_2": 0,
+        "seventh_7": 0,
+        "octave_multiple_12": 0,
+        "other": 0,
+        "fingering_only": 0,
+        "polyphonic_substitution": 0,
+    }
+    signed_deltas: Counter[int] = Counter()
     for s in steps:
         if s["operation"] == "match":
             ref_pitches = s["reference_pitches"] or []
             exact += len(ref_pitches)
+            pitch_error_histogram["exact"] += len(ref_pitches)
             run += len(ref_pitches)
             longest = max(longest, run)
             if not pitch_only:
@@ -179,6 +267,20 @@ def align_sequences(
                 joint_matches += int(rt == pt)
         else:
             run = 0
+            if s["operation"] == "substitution":
+                ref_pitches = s["reference_pitches"] or []
+                pred_pitches = s["predicted_pitches"] or []
+                if s["result"] == "FING":
+                    pitch_error_histogram["fingering_only"] += 1
+                elif len(ref_pitches) == 1 and len(pred_pitches) == 1:
+                    delta = pred_pitches[0] - ref_pitches[0]
+                    pitch_error_histogram[_pitch_error_bucket(delta)] += 1
+                    if delta:
+                        signed_deltas[delta] += 1
+                else:
+                    # Polyfone verschillen worden apart geteld: zonder note-identiteit
+                    # is het koppelen van losse noten een willekeurige aanname.
+                    pitch_error_histogram["polyphonic_substitution"] += 1
     dist = dp[m][n]
     denom = max(m, n)
     # Eenheden: exact_matches / longest_correct_run / *_note_count tellen NOTEN,
@@ -194,6 +296,11 @@ def align_sequences(
         "substitutions": substitutions,
         "octave_errors": octaves,
         "semitone_errors": semitones,
+        # Nieuwe classificatie naast de bestaande octave_/semitone_errors:
+        # 'exact' telt gematchte noten; de overige buckets tellen substituties.
+        # Deletions/insertions zijn geen pitchfouten en komen hier niet in.
+        "pitch_error_histogram": pitch_error_histogram,
+        "pitch_error_signed_deltas": {str(delta): count for delta, count in sorted(signed_deltas.items())},
         "edit_distance": dist,
         "normalized_edit_similarity": 1.0 if denom == 0 else 1.0 - dist / denom,
         "longest_correct_run": longest,

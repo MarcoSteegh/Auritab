@@ -63,7 +63,7 @@ def test_midi_is_derived_with_alternate_tuning(tmp_path):
 
     score = import_tab_csv(csv_file, tuning="dadgad")
 
-    high_first = [note.midi_pitch for note in score.parts[0].events[0].notes]
+    high_first = [note.midi_pitch for event in score.parts[0].events for note in event.notes]
     assert high_first == [62, 38]
     assert score.tuning == ["D2", "A2", "D3", "G3", "A3", "D4"]
 
@@ -135,6 +135,44 @@ def test_conflicting_event_metadata_is_rejected(tmp_path):
     )
 
     with pytest.raises(ValueError, match="conflicting onset_s"):
+        import_tab_csv(csv_file)
+
+
+def test_missing_sequence_column_auto_numbers_rows_as_separate_events(tmp_path):
+    csv_file = tmp_path / "no_index.csv"
+    csv_file.write_text("string,fret\n3,12\n1,10\n2,7\n", encoding="utf-8")
+
+    score = import_tab_csv(csv_file)
+    events = score.parts[0].events
+
+    assert [event.sequence_index for event in events] == [0, 1, 2]
+    assert [len(event.notes) for event in events] == [1, 1, 1]
+    assert [event.notes[0].midi_pitch for event in events] == [62, 69, 62]
+
+
+def test_auto_numbering_restarts_per_part(tmp_path):
+    csv_file = tmp_path / "two_parts.csv"
+    csv_file.write_text("part,string,fret\nlead,3,12\nlead,1,10\nrhythm,2,7\n", encoding="utf-8")
+
+    score = import_tab_csv(csv_file)
+    by_part = {part.id: [event.sequence_index for event in part.events] for part in score.parts}
+
+    assert by_part == {"lead": [0, 1], "rhythm": [0]}
+
+
+def test_partially_filled_sequence_column_is_an_error_with_physical_line(tmp_path):
+    csv_file = tmp_path / "partial.csv"
+    csv_file.write_text("# toelichting\nstring,fret,sequence_index\n3,12,0\n1,10,\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Row 4: 'sequence_index' is leeg"):
+        import_tab_csv(csv_file)
+
+
+def test_non_numeric_sequence_value_reports_the_value(tmp_path):
+    csv_file = tmp_path / "bad_index.csv"
+    csv_file.write_text("string,fret,sequence_index\n3,12,eerste\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="kreeg: 'eerste'"):
         import_tab_csv(csv_file)
 
 

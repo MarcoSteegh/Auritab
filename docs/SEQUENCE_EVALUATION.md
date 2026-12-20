@@ -73,15 +73,53 @@ similarity `0.0`.
 tellen. Dit is **uitsluitend diagnostiek**: de alignmentscore zelf gebruikt altijd
 eenheidskosten.
 
+## Pitch error histogram
+
+`pitch_error_histogram` classificeert de getekende MIDI-afwijking
+`predicted_pitch - reference_pitch`:
+
+| Bucket | Betekenis |
+|---|---|
+| `exact` | gematchte noten (delta 0) |
+| `semitone_1` / `semitone_2` | ±1 / ±2 semitonen |
+| `seventh_7` | ±7 semitonen |
+| `octave_multiple_12` | niet-nul veelvoud van 12 |
+| `other` | overige pitchsubstituties |
+| `fingering_only` | zelfde pitch, andere snaar/fret (alleen fingering-modus) |
+| `polyphonic_substitution` | polyfoon verschil zonder eenduidige note-koppeling |
+
+`pitch_error_signed_deltas` bevat de werkelijke deltas (bijv. `{"-2": 1, "7": 2}`).
+Deletions en insertions zijn geen pitchfouten en tellen hier niet mee.
+`octave_errors` en `semitone_errors` blijven ongewijzigd bestaan.
+
 ## Candidate coverage
 
 `evaluate_reference_part()` voegt `candidate_coverage` toe als aparte metric:
 
-- `matched_reference_events`, `reference_events`, `event_coverage` — aandeel referentie-events met een exacte match;
-- `note_coverage` — `exact_matches / reference_note_count`.
+- `exact_event_coverage` (en het bestaande `event_coverage`) — aandeel referentie-events met een exacte match;
+- `candidate_pitch_coverage` — multiset-intersectie van pitches in monotoon gekoppelde events,
+  gedeeld door het aantal referentienoten;
+- `matched_reference_note_count`, `missing_reference_note_count`, `extra_candidate_note_count`;
+- `partial_chord_matches` / `complete_chord_matches` — referentie-events met ≥ 2 noten die
+  gedeeltelijk respectievelijk volledig gedekt zijn;
+- `note_coverage` — de bestaande exacte notendekking (`exact_matches / reference_note_count`);
+- `coverage_alignment` — de gekoppelde events met gematchte pitches en candidate IDs.
 
-Dit staat los van `edit_distance` en is bedoeld om te zien hoeveel van de referentie
-daadwerkelijk door kandidaten gedekt wordt.
+De coverage-DP maximaliseert het totale aantal gematchte noten en staat gedeeltelijke
+akkoordoverlap toe. Elke referentie- en predictie-event wordt hooguit één keer gekoppeld,
+dus een predicted note telt nooit voor twee reference notes.
+
+Daarnaast onderscheidt het rapport vier niveaus:
+
+1. **Exacte sequence accuracy** — `edit_distance`, `normalized_edit_similarity`, `exact_event_coverage`.
+2. **Candidate pitch coverage** — de multiset-metrics hierboven.
+3. **Timing-based candidate recall** — `timing_based_candidate_recall`; alleen berekend als
+   referentie én predictie `onset_s` op een gedeelde tijdlijn hebben (`available: false` met reden anders).
+4. **Selected melody accuracy** — `selected_melody_accuracy`; expliciet `available: false` zolang
+   voice assignment niet bestaat.
+
+Sequence-only coverage is een **diagnostische benadering**, geen bewezen detector-recall;
+dat staat ook in `candidate_coverage.diagnostic_note`.
 
 ## Interpretatiegrenzen
 

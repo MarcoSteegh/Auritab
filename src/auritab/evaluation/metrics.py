@@ -150,6 +150,24 @@ def _one_to_one_match(
     return [(int(r), int(c)) for r, c in zip(rows, cols, strict=True) if costs[r, c] < 1e5]
 
 
+def match_notes_one_to_one(
+    references: list[NoteEvent],
+    predictions: list[NoteEvent],
+    tolerance_s: float,
+    *,
+    pitch_required: bool = True,
+    offset_tolerance_s: float | None = None,
+) -> list[tuple[int, int]]:
+    """Publieke wrapper rond de bestaande één-op-één matcher voor hergebruik."""
+    return _one_to_one_match(
+        references,
+        predictions,
+        tolerance_s,
+        pitch_required=pitch_required,
+        offset_tolerance_s=offset_tolerance_s,
+    )
+
+
 def _prf(tp: int, fp: int, fn: int) -> dict[str, float | int]:
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / (tp + fn) if tp + fn else 0.0

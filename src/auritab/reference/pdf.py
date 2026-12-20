@@ -92,13 +92,22 @@ def _pdf_path_geometry(page) -> tuple[list[dict[str, Any]], int]:
             vector_count += 1
         elif op == "re" and len(operands) >= 4:
             x, y, width, height = map(float, operands[:4])
-            corners = [
-                transformed(x, y),
-                transformed(x + width, y),
-                transformed(x + width, y + height),
-                transformed(x, y + height),
-            ]
-            segments.extend((*corners[i], *corners[(i + 1) % 4]) for i in range(4))
+            if abs(height) <= 2.0 and abs(width) > 2.0:
+                # Een vrijwel platte rechthoek is een getekende lijn: één segment
+                # in plaats van twee bijna samenvallende randen.
+                middle = y + height / 2
+                segments.append((*transformed(x, middle), *transformed(x + width, middle)))
+            elif abs(width) <= 2.0 and abs(height) > 2.0:
+                middle = x + width / 2
+                segments.append((*transformed(middle, y), *transformed(middle, y + height)))
+            else:
+                corners = [
+                    transformed(x, y),
+                    transformed(x + width, y),
+                    transformed(x + width, y + height),
+                    transformed(x, y + height),
+                ]
+                segments.extend((*corners[i], *corners[(i + 1) % 4]) for i in range(4))
             vector_count += 1
         elif op in {"S", "s", "B", "B*", "b", "b*", "f", "f*", "n"}:
             vector_count += 1
@@ -149,22 +158,37 @@ def _staff_candidates(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     result = []
     for group in groups:
         ys = sorted({round(y, 2) for y in group["ys"]})
-        if len(ys) not in (5, 6):
+        if len(ys) < 5:
             continue
-        gaps = [ys[i + 1] - ys[i] for i in range(len(ys) - 1)]
-        spacing = sum(gaps) / len(gaps)
-        if spacing <= 0 or max(abs(gap - spacing) for gap in gaps) > spacing * 0.15:
+        # Eén pagina kan meerdere systemen met dezelfde x-omvang bevatten. Splits
+        # daarom op grote y-sprongen; de kleinste afstand is de snaarafstand.
+        diffs = [ys[i + 1] - ys[i] for i in range(len(ys) - 1) if ys[i + 1] > ys[i]]
+        if not diffs:
             continue
-        result.append(
-            {
-                "line_count": len(ys),
-                "kind": "six-line-tab-candidate" if len(ys) == 6 else "five-line-standard-notation",
-                "x1": group["x1"],
-                "x2": group["x2"],
-                "y_positions": sorted(ys, reverse=True),
-                "string_spacing_pt": spacing,
-            }
-        )
+        base_spacing = min(diffs)
+        runs: list[list[float]] = [[ys[0]]]
+        for y, diff in zip(ys[1:], diffs, strict=True):
+            if diff > base_spacing * 1.75:
+                runs.append([y])
+            else:
+                runs[-1].append(y)
+        for run in runs:
+            if len(run) not in (5, 6):
+                continue
+            gaps = [run[i + 1] - run[i] for i in range(len(run) - 1)]
+            spacing = sum(gaps) / len(gaps)
+            if spacing <= 0 or max(abs(gap - spacing) for gap in gaps) > spacing * 0.15:
+                continue
+            result.append(
+                {
+                    "line_count": len(run),
+                    "kind": "six-line-tab-candidate" if len(run) == 6 else "five-line-standard-notation",
+                    "x1": group["x1"],
+                    "x2": group["x2"],
+                    "y_positions": sorted(run, reverse=True),
+                    "string_spacing_pt": spacing,
+                }
+            )
     return result
 
 
@@ -341,6 +365,87 @@ def write_extraction_previews(
     _write_layout_preview(report, Path(output_dir) / "annotated_pdf_preview.png", extraction)
 
 
+def write_pdf_summary(
+    report: dict[str, Any],
+    output_dir: Path,
+    *,
+    extraction: dict[str, Any] | None = None,
+    max_fret: int = 22,
+) -> Path:
+    """Schrijf een compacte per-pagina samenvatting van inspectie en extractie."""
+    data = extraction or {}
+    annotations = data.get("candidate_annotations", [])
+    rejected = data.get("rejected_candidates", [])
+    warnings = data.get("warnings", [])
+    pages = []
+    for page in report.get("pages", []):
+        page_number = page["page"]
+        page_annotations = [item for item in annotations if item.get("page") == page_number]
+        page_rejected = [item for item in rejected if item.get("page") == page_number]
+        accepted = [item for item in page_annotations if item.get("status") == "accepted"]
+        ambiguous = [item for item in page_annotations if item.get("status") == "ambiguous"]
+        event_ids = {item["event_id"] for item in accepted if item.get("event_id")}
+        systems = page.get("tab_systems", [])
+        rejection_reasons: dict[str, int] = {}
+        for item in page_rejected:
+            reason = str(item.get("reason", "unknown"))
+            rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
+        notes_per_string: dict[str, int] = {}
+        fret_distribution: dict[str, int] = {}
+        for item in accepted:
+            string = str(item.get("string"))
+            fret = str(item.get("fret"))
+            notes_per_string[string] = notes_per_string.get(string, 0) + 1
+            fret_distribution[fret] = fret_distribution.get(fret, 0) + 1
+        pages.append(
+            {
+                "page_number": page_number,
+                "page_classification": page.get("classification"),
+                "page_dimensions": {
+                    "width_pt": page.get("width_pt"),
+                    "height_pt": page.get("height_pt"),
+                },
+                "font_names": page.get("used_fonts", []),
+                "text_objects_count": page.get("text_object_count", 0),
+                "numeric_tokens_count": len(page.get("numeric_text_objects", [])),
+                "horizontal_lines_count": page.get("horizontal_lines", 0),
+                "vertical_lines_count": page.get("vertical_lines", 0),
+                "detected_tab_systems": sum(1 for s in systems if s.get("line_count") == 6),
+                "detected_standard_staffs": sum(1 for s in systems if s.get("line_count") == 5),
+                # candidate = accepted + ambiguous + rejected (elke numerieke token telt één keer)
+                "candidate_fret_tokens": len(accepted) + len(ambiguous) + len(page_rejected),
+                "accepted_fret_tokens": len(accepted),
+                "ambiguous_fret_tokens": len(ambiguous),
+                "rejected_fret_tokens": len(page_rejected),
+                "rejection_reasons": rejection_reasons,
+                "extracted_events": len(event_ids),
+                "extracted_notes": len(accepted),
+                "notes_per_string": notes_per_string,
+                "fret_distribution": fret_distribution,
+                "double_digit_fret_count": sum(1 for item in accepted if int(item.get("fret", 0)) >= 10),
+                "warnings_count": sum(1 for warning in warnings if f"Page {page_number}" in warning),
+                "geometry_status": page.get("geometry_status"),
+            }
+        )
+    summary = {
+        "schema": "auritab.pdf-summary/1",
+        "source_pdf": report.get("source_pdf"),
+        "max_fret": max_fret,
+        "extraction_supported": bool(data.get("supported", False)),
+        "pages": pages,
+        "limitations": [
+            "Counts come from geometric inspection; there is no OCR or music-font decoding.",
+            "warnings_count telt alleen waarschuwingen die aan deze pagina zijn gekoppeld.",
+            "No extraction accuracy is reported without manually validated ground truth.",
+        ],
+    }
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / "pdf_summary.json"
+    path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return path
+
+
 def extract_six_line_tab_draft(
     report: dict[str, Any], *, tuning: str | Tuning = "eadgbe", capo: int = 0, max_fret: int = 24
 ):
@@ -364,26 +469,46 @@ def extract_six_line_tab_draft(
         "validation_status": "unverified",
     }
     warnings, parts, annotations = [], [], []
+    rejected: list[dict[str, Any]] = []
     for page in report.get("pages", []):
-        systems = [system for system in page.get("six_line_candidates", []) if system["line_count"] == 6]
-        if not systems:
-            if page.get("tab_systems"):
-                warnings.append(f"Page {page['page']}: five-line notation is not interpreted as guitar TAB.")
-            continue
+        # Leesvolgorde: bovenste systeem eerst.
+        systems = sorted(
+            (system for system in page.get("six_line_candidates", []) if system["line_count"] == 6),
+            key=lambda system: -system["y_positions"][0],
+        )
         numeric = [
             item
             for item in page.get("numeric_text_objects", [])
             if re.fullmatch(r"\s*\d{1,2}\s*", item["text"]) and 0 <= int(item["text"].strip()) <= max_fret
         ]
+        if not systems:
+            if page.get("tab_systems"):
+                warnings.append(f"Page {page['page']}: five-line notation is not interpreted as guitar TAB.")
+            for item in numeric:
+                rejected.append(
+                    {
+                        "page": page["page"],
+                        "text": item["text"].strip(),
+                        "x": item["x"],
+                        "y": item["y"],
+                        "reason": "no_six_line_system",
+                    }
+                )
+            continue
         located: list[dict[str, Any]] = []
         for item in numeric:
             center_x = float(item["x"]) + max(0.0, float(item.get("width", 0.0))) / 2
-            for system in systems:
+            placed = False
+            saw_x_range = False
+            closest_distance: float | None = None
+            for system_index, system in enumerate(systems):
                 ys, spacing = system["y_positions"], system["string_spacing_pt"]
                 if not system["x1"] <= center_x <= system["x2"]:
                     continue
+                saw_x_range = True
                 nearest = min(range(6), key=lambda index: abs(item["y"] - ys[index]))
                 distance = abs(item["y"] - ys[nearest])
+                closest_distance = distance if closest_distance is None else min(closest_distance, distance)
                 if distance <= spacing * 0.35:
                     text_width = max(0.0, float(item.get("width", 0.0)))
                     located.append(
@@ -396,94 +521,129 @@ def extract_six_line_tab_draft(
                             "fret": int(item["text"].strip()),
                             "page": page["page"],
                             "font_size": float(item.get("font_size", 0.0)),
+                            "system_index": system_index,
                         }
                     )
+                    placed = True
                     break
+            if not placed:
+                rejected.append(
+                    {
+                        "page": page["page"],
+                        "text": item["text"].strip(),
+                        "x": item["x"],
+                        "y": item["y"],
+                        "reason": ("too_far_from_string" if saw_x_range else "outside_system_x_range"),
+                        "distance_pt": closest_distance,
+                    }
+                )
+        # Tekst die cijfers bevat maar geen schoon 1-2-cijferig fretnummer is,
+        # wordt expliciet afgewezen in plaats van stil genegeerd.
+        numeric_keys = {(item["text"], item["x"], item["y"]) for item in numeric}
+        for item in page.get("text_objects", []):
+            if (
+                any(character.isdigit() for character in item["text"])
+                and (item["text"], item["x"], item["y"]) not in numeric_keys
+            ):
+                rejected.append(
+                    {
+                        "page": page["page"],
+                        "text": item["text"].strip(),
+                        "x": item["x"],
+                        "y": item["y"],
+                        "reason": "not_a_single_fret_number",
+                    }
+                )
 
-        # Close x coordinates on different strings indicate a chord, but two
-        # non-overlapping frets on the same string are sequential notes. Do not
-        # collapse those into one ambiguous chord merely because the system has
-        # a small string spacing. Truly overlapping duplicate glyph boxes remain
-        # ambiguous and are handled below.
-        located.sort(key=lambda candidate: candidate["x"])
-        x_tolerance = max(
-            1.5,
-            max((system["string_spacing_pt"] for system in systems), default=4.0) * 0.55,
-        )
-        clusters: list[dict[str, Any]] = []
-        for candidate in located:
-            if not clusters or candidate["x"] - clusters[-1]["anchor_x"] > x_tolerance:
-                clusters.append({"anchor_x": candidate["x"], "items": []})
-            current = clusters[-1]
-            same_string = [item for item in current["items"] if item["string"] == candidate["string"]]
-            overlaps_same_string = any(
-                candidate["x_left"] < item["x_right"] and item["x_left"] < candidate["x_right"]
-                for item in same_string
-            )
-            if same_string and not overlaps_same_string:
-                clusters.append({"anchor_x": candidate["x"], "items": []})
-                current = clusters[-1]
-            current["items"].append(candidate)
-
+        # Koppel kandidaten per systeem: hetzelfde x-coördinaat in twee
+        # verschillende systemen is geen akkoord en geen duplicaat.
         events: list[dict[str, Any]] = []
-        for cluster in clusters:
-            group_items = cluster["items"]
-            candidates_by_string: dict[int, list[dict[str, Any]]] = {}
-            for candidate in group_items:
-                candidates_by_string.setdefault(candidate["string"], []).append(candidate)
-            duplicate_strings = {
-                string for string, candidates in candidates_by_string.items() if len(candidates) > 1
-            }
-            by_string: dict[int, dict[str, Any]] = {}
-            for string, candidates in candidates_by_string.items():
-                if string in duplicate_strings:
-                    continue
-                candidate = candidates[0]
-                fret = candidate["fret"]
-                by_string[string] = {
-                    "midi_pitch": parsed.high_first()[string] + fret + capo,
-                    "string": string,
-                    "fret": fret,
+        for system_index, system in enumerate(systems):
+            # Close x coordinates on different strings indicate a chord, but two
+            # non-overlapping frets on the same string are sequential notes. Do not
+            # collapse those into one ambiguous chord merely because the system has
+            # a small string spacing. Truly overlapping duplicate glyph boxes remain
+            # ambiguous and are handled below.
+            system_candidates = sorted(
+                (candidate for candidate in located if candidate["system_index"] == system_index),
+                key=lambda candidate: candidate["x"],
+            )
+            x_tolerance = max(1.5, system["string_spacing_pt"] * 0.55)
+            clusters: list[dict[str, Any]] = []
+            for candidate in system_candidates:
+                if not clusters or candidate["x"] - clusters[-1]["anchor_x"] > x_tolerance:
+                    clusters.append({"anchor_x": candidate["x"], "items": []})
+                current = clusters[-1]
+                same_string = [item for item in current["items"] if item["string"] == candidate["string"]]
+                overlaps_same_string = any(
+                    candidate["x_left"] < item["x_right"] and item["x_left"] < candidate["x_right"]
+                    for item in same_string
+                )
+                if same_string and not overlaps_same_string:
+                    clusters.append({"anchor_x": candidate["x"], "items": []})
+                    current = clusters[-1]
+                current["items"].append(candidate)
+
+            for cluster in clusters:
+                group_items = cluster["items"]
+                candidates_by_string: dict[int, list[dict[str, Any]]] = {}
+                for candidate in group_items:
+                    candidates_by_string.setdefault(candidate["string"], []).append(candidate)
+                duplicate_strings = {
+                    string for string, candidates in candidates_by_string.items() if len(candidates) > 1
                 }
-            if duplicate_strings:
-                duplicate_candidates = [
-                    candidate for string in duplicate_strings for candidate in candidates_by_string[string]
-                ]
-                for candidate in duplicate_candidates:
-                    candidate["status"] = "ambiguous"
-                warnings.append(
-                    f"Page {page['page']}: multiple fret-like numbers on string(s) "
-                    f"{', '.join(str(value) for value in sorted(duplicate_strings))} near "
-                    f"x={cluster['anchor_x']:.1f}; ambiguous string candidates excluded."
-                )
-            # Ambiguous candidates remain available to the preview and warning report,
-            # but an event with no confidently assigned notes is not imported as a score event.
-            notes = sorted(by_string.values(), key=lambda note: note["string"])
-            if notes:
-                event_id = f"pdf-p{page['page']}-e{len(events)}"
-                events.append(
-                    {
-                        "id": event_id,
-                        "sequence_index": len(events),
-                        "measure_index": None,
-                        "onset_beats": None,
-                        "duration_beats": None,
-                        "onset_s": None,
-                        "offset_s": None,
-                        "annotation_confidence": None,
-                        "notes": notes,
+                by_string: dict[int, dict[str, Any]] = {}
+                for string, candidates in candidates_by_string.items():
+                    if string in duplicate_strings:
+                        continue
+                    candidate = candidates[0]
+                    fret = candidate["fret"]
+                    by_string[string] = {
+                        "midi_pitch": parsed.high_first()[string] + fret + capo,
+                        "string": string,
+                        "fret": fret,
                     }
-                )
-            else:
-                event_id = None
-            for candidate in group_items:
-                annotations.append(
-                    {
-                        **candidate,
-                        "event_id": event_id,
-                        "status": candidate.get("status", "accepted"),
-                    }
-                )
+                if duplicate_strings:
+                    duplicate_candidates = [
+                        candidate
+                        for string in duplicate_strings
+                        for candidate in candidates_by_string[string]
+                    ]
+                    for candidate in duplicate_candidates:
+                        candidate["status"] = "ambiguous"
+                    warnings.append(
+                        f"Page {page['page']}: multiple fret-like numbers on string(s) "
+                        f"{', '.join(str(value) for value in sorted(duplicate_strings))} near "
+                        f"x={cluster['anchor_x']:.1f}; ambiguous string candidates excluded."
+                    )
+                # Ambiguous candidates remain available to the preview and warning report,
+                # but an event with no confidently assigned notes is not imported as a score event.
+                notes = sorted(by_string.values(), key=lambda note: note["string"])
+                if notes:
+                    event_id = f"pdf-p{page['page']}-e{len(events)}"
+                    events.append(
+                        {
+                            "id": event_id,
+                            "sequence_index": len(events),
+                            "measure_index": None,
+                            "onset_beats": None,
+                            "duration_beats": None,
+                            "onset_s": None,
+                            "offset_s": None,
+                            "annotation_confidence": None,
+                            "notes": notes,
+                        }
+                    )
+                else:
+                    event_id = None
+                for candidate in group_items:
+                    annotations.append(
+                        {
+                            **candidate,
+                            "event_id": event_id,
+                            "status": candidate.get("status", "accepted"),
+                        }
+                    )
         if events:
             parts.append({"id": f"lead-p{page['page']}", "role": "lead", "events": events})
     draft["parts"] = parts
@@ -499,6 +659,7 @@ def extract_six_line_tab_draft(
         "max_fret": max_fret,
         "warnings": warnings,
         "candidate_annotations": annotations,
+        "rejected_candidates": rejected,
         "limitations": [
             "Numbers are treated as frets only when located on a detected six-line system.",
             "Measure numbers, techniques, ties, repeats, and custom-font glyphs are not decoded.",
