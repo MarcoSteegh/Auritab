@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create venv and install project
+        run: |
+          uv venv --python 3.11 .venv
+          uv pip install --python .venv/bin/python -e ".[dev,evaluation,reference,test-pdf]"
+
+      - name: Ruff check
+        run: .venv/bin/ruff check src tests
+
+      - name: Ruff format
+        run: .venv/bin/ruff format --check src tests
+
+      - name: Pyright
+        run: .venv/bin/pyright src
+
+      - name: Pytest
+        run: .venv/bin/python -m pytest
