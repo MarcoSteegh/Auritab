@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +48,8 @@ def _write_empty_diagnostics(
         "min_duration_s": options.min_duration_s,
         "min_amplitude": options.min_amplitude,
         "harmonic_filter_mode": options.harmonic_filter_mode,
+        "lead_selection": options.lead_selection,
+        "lead_window_s": options.lead_window_s,
         "dedupe_tolerance_s": options.dedupe_tolerance_s,
         "chord_tolerance_s": options.chord_tolerance_s,
     }
@@ -64,7 +66,7 @@ def _write_empty_diagnostics(
             "schema": "auritab.diagnostics/1",
             "audio_path": str(source.resolve()),
             "audio_sha256": hashlib.sha256(input_path.read_bytes()).hexdigest() if input_path else None,
-            "parameters": empty_parameters,
+            "parameters": {**empty_parameters, "profile": options.profile},
             "status": "no_events",
         },
         audio_metadata=audio_metadata,
@@ -97,6 +99,9 @@ class TranscribeOptions:
     sample_rate: int = 22050
     onset_threshold: float = 0.5
     frame_threshold: float = 0.3
+    profile: str = "default"
+    lead_selection: str = "none"
+    lead_window_s: float = 0.035
     # Existing defaults are intentionally preserved for compatibility.
     minimum_note_length_ms: float = 127.7
     harmonic_filter_mode: str = "legacy"
@@ -138,6 +143,12 @@ def validate_options(options: TranscribeOptions) -> None:
     ):
         if value < 0:
             raise AuritabError("E_ARG", f"{name} mag niet negatief zijn.")
+    if options.profile not in {"default", "gypsy_jazz"}:
+        raise AuritabError("E_ARG", "profile moet default of gypsy_jazz zijn.")
+    if options.lead_selection not in {"none", "upper_cluster", "strong_upper"}:
+        raise AuritabError("E_ARG", "lead_selection moet none, upper_cluster of strong_upper zijn.")
+    if options.lead_window_s < 0:
+        raise AuritabError("E_ARG", "lead_window_s mag niet negatief zijn.")
     if options.harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise AuritabError("E_ARG", "harmonic_filter_mode moet legacy, annotate_only of disabled zijn.")
 
@@ -154,6 +165,18 @@ def transcribe(
     """Audio -> Score. Gooit AuritabError met een stabiele code bij fouten."""
     emit = progress or _noop
     validate_options(options)
+    if options.profile == "gypsy_jazz":
+        # Gypsy-jazz solo's contain fast subdivisions and a melody above a
+        # lively comping bass. Preserve short candidates and avoid the
+        # interval-only harmonic rule that removes genuine upper octaves.
+        options = replace(
+            options,
+            minimum_note_length_ms=min(options.minimum_note_length_ms, 40.0),
+            min_duration_s=min(options.min_duration_s, 0.02),
+            harmonic_filter_mode="annotate_only",
+            dedupe_tolerance_s=min(options.dedupe_tolerance_s, 0.015),
+            chord_tolerance_s=min(options.chord_tolerance_s, 0.015),
+        )
     source = Path(audio_path)
     if not source.exists():
         raise AuritabError("E_INPUT", f"Bestand bestaat niet: {source}")
@@ -233,6 +256,8 @@ def transcribe(
             min_duration_s=options.min_duration_s,
             onset_merge_s=options.dedupe_tolerance_s,
             harmonic_filter_mode=options.harmonic_filter_mode,
+            lead_selection=options.lead_selection,
+            lead_window_s=options.lead_window_s,
             history=history,
         )
         warnings.extend(clean_warnings)
@@ -316,11 +341,14 @@ def transcribe(
                 "min_duration_s": options.min_duration_s,
                 "min_amplitude": options.min_amplitude,
                 "harmonic_filter_mode": options.harmonic_filter_mode,
+                "lead_selection": options.lead_selection,
+                "lead_window_s": options.lead_window_s,
                 "dedupe_tolerance_s": options.dedupe_tolerance_s,
                 "chord_tolerance_s": options.chord_tolerance_s,
                 "bpm": options.bpm,
                 "time_signature": list(options.time_signature),
                 "sample_rate_hz": options.sample_rate,
+                "profile": options.profile,
             }
             by_id = {note.candidate_id: note for note in notes}
             clustered = [

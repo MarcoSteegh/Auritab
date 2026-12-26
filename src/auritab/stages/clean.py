@@ -22,6 +22,43 @@ def _overlap_ratio(a: RawNote, b: RawNote) -> float:
     return (end - start) / shortest
 
 
+def _select_lead_candidates(notes: list[RawNote], window_s: float, *, mode: str = "upper") -> list[RawNote]:
+    """Keep the strongest upper candidate per almost-simultaneous onset cluster.
+
+    This is a deliberately conservative diagnostic lead selector: it does not
+    discard a lower note if there is no upper note near it. The rule is meant
+    to separate a gypsy-jazz melody from comping bass without claiming to be a
+    trained voice separator.
+    """
+    if not notes:
+        return []
+    ordered = sorted(notes, key=lambda n: (n.onset_s, -n.midi, -n.amplitude))
+    groups: list[list[RawNote]] = []
+    for note in ordered:
+        if not groups or note.onset_s - groups[-1][0].onset_s > window_s:
+            groups.append([note])
+        else:
+            groups[-1].append(note)
+    selected: list[RawNote] = []
+    for group in groups:
+        if mode == "strong_upper":
+            # Keep the highest strong candidate, preferring an upper register
+            # without dropping a genuinely weaker low note when the only
+            # upper candidate is below the amplitude floor.
+            upper = [n for n in group if n.midi >= 55 and n.amplitude >= 0.25]
+            if upper:
+                selected.append(max(upper, key=lambda n: (n.amplitude, n.midi)))
+            else:
+                selected.extend(n for n in group if n.amplitude >= 0.25)
+            continue
+        upper = max(group, key=lambda n: n.midi)
+        if upper.midi >= 55:
+            selected.append(upper)
+        else:
+            selected.extend(group)
+    return selected
+
+
 def clean_notes(
     notes: list[RawNote],
     min_amplitude: float = 0.10,
@@ -29,11 +66,15 @@ def clean_notes(
     harmonic_ratio: float = 0.6,
     onset_merge_s: float = 0.03,
     harmonic_filter_mode: str = "legacy",
+    lead_selection: str = "none",
+    lead_window_s: float = 0.035,
     history: list[HistoryEntry] | None = None,
 ) -> tuple[list[RawNote], list[dict]]:
     """Filtert zwakke/korte noten, onderdrukt harmonischen en dedupliceert."""
     if harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise ValueError("harmonic_filter_mode must be legacy, annotate_only, or disabled")
+    if lead_selection not in {"none", "upper_cluster", "strong_upper"}:
+        raise ValueError("lead_selection must be none, upper_cluster, or strong_upper")
     history = history if history is not None else []
     warnings: list[dict] = []
     parameter_values = {
@@ -42,6 +83,8 @@ def clean_notes(
         "harmonic_ratio": harmonic_ratio,
         "dedupe_tolerance_s": onset_merge_s,
         "harmonic_filter_mode": harmonic_filter_mode,
+        "lead_selection": lead_selection,
+        "lead_window_s": lead_window_s,
     }
     for index, note in enumerate(notes):
         if not note.candidate_id:
@@ -86,6 +129,9 @@ def clean_notes(
         for n in notes
         if n.amplitude >= min_amplitude and n.duration_s >= min_duration_s and 21 <= n.midi <= 108
     ]
+    if lead_selection in {"upper_cluster", "strong_upper"} and kept:
+        mode = "strong_upper" if lead_selection == "strong_upper" else "upper"
+        kept = _select_lead_candidates(kept, lead_window_s, mode=mode)
     dropped = len(notes) - len(kept)
     if dropped:
         warnings.append({"kind": "filtered", "message": f"{dropped} zwakke of te korte noten genegeerd."})
@@ -134,8 +180,8 @@ def clean_notes(
                     resulting_event_values=None,
                 )
             )
-        else:
-            result.append(note)
+            continue
+        result.append(note)
 
     # Dedupliceer vrijwel gelijktijdige, identieke noten.
     deduped: list[RawNote] = []

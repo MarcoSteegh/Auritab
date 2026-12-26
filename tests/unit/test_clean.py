@@ -76,3 +76,25 @@ def test_keeps_simultaneous_chord_notes():
     notes = [note(0.0, 0.6, midi, 0.8) for midi in (40, 45, 50, 55, 59, 64)]
     cleaned, _ = clean_notes(notes)
     assert sorted(n.midi for n in cleaned) == [40, 45, 50, 55, 59, 64]
+
+
+def test_upper_cluster_selects_one_lead_candidate_per_onset():
+    notes = [
+        note(0.100, 0.500, 40, 0.9),
+        note(0.105, 0.500, 64, 0.4),
+        note(0.110, 0.500, 71, 0.7),
+        note(0.300, 0.700, 55, 0.8),
+        note(0.305, 0.700, 66, 0.5),
+    ]
+    cleaned, _ = clean_notes(notes, lead_selection="upper_cluster", lead_window_s=0.035)
+    assert [n.midi for n in cleaned] == [71, 66]
+
+
+def test_strong_upper_prefers_clear_lead_amplitude_over_exact_highest():
+    notes = [
+        note(0.100, 0.500, 40, 0.95),
+        note(0.105, 0.500, 71, 0.58),
+        note(0.110, 0.500, 76, 0.12),
+    ]
+    cleaned, _ = clean_notes(notes, lead_selection="strong_upper", lead_window_s=0.035)
+    assert [n.midi for n in cleaned] == [71]

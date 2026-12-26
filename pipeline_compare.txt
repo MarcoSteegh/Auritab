@@ -1,0 +1,53 @@
+=== Auritab Pipeline Stages ===
+1. ingest (ffmpeg→mono 22.05 kHz, silence trim, 0.3 s edge padding, 10 min cap)
+2. Basic Pitch (ONNX)
+3. clean (amplitude/duration filter, harmonic intervals (12,19,24,28,31,34,36,38), dedupe)
+4. rhythm (librosa beat-track, IOI fallback, 16e-grid quantisatie)
+5. fret (Viterbi string/fret DP, span, open-string bonus, positie continuity)
+6. score → exports (JSON, MusicXML 4.0 tab staff, MIDI type 1)
+
+=== tabgen Pipeline Stages ===
+1. Source separation — Demucs v4 (htdemucs_ft + htdemucs_6s)
+2. Key + chord detection — madmom
+3. Beat / downbeat tracking — madmom DBNDownBeatTracker (bar grid + BPM)
+4. Audio-to-notes transcription — guitar: CRNN of Riley et al. 2024 (GAPS weights), with pitch bends from Basic Pitch; bass: Basic Pitch
+5. String/fret assignment — dynamic programming over fingering costs (configurable tuning)
+6. Quantization + export — music21 + PyGuitarPro (.gp5)
+
+=== Vergelijking ===
+
+Gemeenschappelijke stappen:
+- ✅ Step 1: Source separation (Auritab: ffmpeg→mono, tabgen: Demucs v4) — beide separatie van audio-stems
+- ✅ Step 2: Pitch transcription (Auritab: Basic Pitch ONNX, tabgen: Riley CRNN + Basic Pitch) — beide gebruiken Basic Pitch als basis
+- ✅ Step 3: Rhythm/tempo (Auritab: librosa beat-track, tabgen: madmom DBNDownBeatTracker) — beide beat/tempo detectie
+
+Alleen in Auritab:
+- 🌟 clean-fase: amplitude/duration filter met specifieke harmonic intervals (12,19,24,28,31,34,36,38) en dedup
+- 🌟 rhythm-specifiek: 16e-grid quantisatie (Auritab) vs. madmom downbeat tracking (tabgen)
+- 🌟 fret-specifiek: Viterbi string/fret DP met span, open-string bonus, positie continuity
+- 🌟 Export: JSON, MusicXML 4.0 tab staff, MIDI type 1 (specifiek tab-formaat)
+
+Alleen in tabgen:
+- 🌟 Key + chord detection — madmom (niet in Auritab)
+- 🌟 Quantization + export: music21 + PyGuitarPro (.gp5) — specifiek Guitar Pro formaat
+- 🌟 String/fret assignment: dynamic programming over fingering costs (breder concept)
+
+=== Conclusie ===
+Belangrijkste overlapping:
+1. Audio preprocessing/ingest (beide ffmpeg/Demucs gebaseerd)
+2. Pitch transcription (beide gebruiken Basic Pitch als basis)
+3. Rhythm/tempo detectie (differentie: 16e-raster vs. downbeat tracking)
+
+Unieke Auritab-functies:
+- Specifieke clean-fase met harmonic intervals en dedup
+- 16e-grid ritme-quantisatie
+- Viterbi-based fret-to-string assignement met continuity
+- MusicXML 4.0 tab-staff export (open standard vs. .gp5)
+
+Deze vergelijking toont aan dat Auritab een zeer specifieke, geïntegreerde pipeline heeft die focust op:
+1. Nauwkeurige mono-audio preprocessing
+2. Directe Basic Pitch ONNX inferentie
+3. Gedetailleerde clean/filter-stappen met specifieke music-theorie constraints
+4. Specifieke 16e-ritme-quantisatie
+5. Viterbi-based fretboard optimalisatie
+6. Open standaard exports (JSON/MusicXML) in plaats van alleen .gp5

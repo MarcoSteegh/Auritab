@@ -62,7 +62,9 @@ Extra output:
 pdf_extraction/
   reference_draft.json          # onverified draft in auritab.reference/1
   reference_draft.csv           # part, sequence_index, measure, string, fret, midi_pitch
-  extraction_warnings.json      # warnings, candidate statuses, limitations
+  extraction_warnings.json      # warnings, candidate statuses, diagnostics, limitations
+  pdf_summary.json              # samenvatting inclusief per-systeemuitlijning
+  fret_assignment_debug.csv     # per numeriek object: rauwe/gecorrigeerde y en beslissing
   annotated_pdf_preview.png     # geaccepteerde/ambigue kandidaten gemarkeerd
 ```
 
@@ -75,8 +77,18 @@ voordat de referentie als ground truth gebruikt mag worden.
 - Detecteert zes parallelle, horizontaal uitgelijnde lijnen met gelijke onderlinge afstand
   (tolerantie 15% van de snaarafstand). Vijf lijnen worden als standaardnotatie
   geclassificeerd en **niet** als gitaar-TAB geïnterpreteerd.
+- **Corrigeert de PDF-textbaseline** voordat een snaar wordt gekozen. `text.y` is een
+  baseline, geen visuele boven- of mid-rand. De effectieve fontgrootte wordt berekend uit
+  text matrix × current transformation matrix. Per font-/groottegroep wordt een robuuste
+  mediaan-offset van geometrisch plausibele kandidaten gebruikt; bij onvoldoende bewijs
+  volgt een conservatieve `0.35 × effective_font_size`-fallback, begrensd tot `0.45 ×
+  snaarafstand`. Daarnaast blijft `offset 0` een toegestane hypothese voor tekst die al op
+  een lijn staat. Beide hypothesen worden alleen geaccepteerd binnen `0.35 × lokale
+  snaarafstand`; als ze naar verschillende snaren wijzen, wordt het object `ambiguous`.
+  Een verschuiving van bijna een volledige snaarafstand wordt nooit als betrouwbare
+  kalibratie geaccepteerd.
 - Koppelt numerieke tekstobjecten alleen aan een snaar als ze binnen het x-bereik van het
-  systeem liggen en verticaal binnen 35% van de snaarafstand van die snaar.
+  systeem liggen en na correctie verticaal binnen 35% van de snaarafstand van die snaar.
 - Bepaalt horizontale volgorde via x-coördinaten. Waarden met (bijna) dezelfde x vormen
   één akkoord-cluster; niet-overlappende waarden op dezelfde snaar blijven sequentiële
   events.
@@ -87,6 +99,31 @@ voordat de referentie als ground truth gebruikt mag worden.
   annotaties en warnings.
 - Technieken, ties, slides, herhalingen en maatstrepen worden niet betrouwbaar geëxtraheerd;
   de warnings zeggen dat expliciet.
+
+## Diagnostiek per systeem en per object
+
+`pdf_summary.json` bevat per pagina een `systems`-lijst met onder andere
+`string_line_positions`, `mean_string_spacing`, `x_min`/`x_max`,
+`numeric_objects_in_region`, `plausible_fret_candidates`, geaccepteerde/ambigue/
+afgewezen tokens, `extracted_events`, `extracted_notes`, `notes_per_string`,
+`rejection_reasons`, `alignment_method`, `alignment_confidence`,
+`baseline_offsets_pt` en afstandsstatistieken vóór en na correctie.
+
+`fret_assignment_debug.csv` bevat per numeriek tekstobject de oorspronkelijke tekst en
+object-ID, font en (effectieve) fontgrootte, x, rauwe en gecorrigeerde y, gebruikte offset,
+dichtstbijzijnde lijn/snaar, afstanden vóór en na, tolerantie, classificatie, beslissing,
+afwijkingsreden en event-index. Een systeem met veel plausibele kandidaten maar bijna geen
+geaccepteerde tokens levert een expliciete waarschuwing; een werkelijk leeg systeem wordt
+ook gemarkeerd. Er wordt geen accuracy-percentage gerapporteerd zonder ground truth.
+
+## Fretnummers zijn geen volledige transcriptie
+
+Fretgetallen zijn **fysieke posities**. De afgeleide MIDI-pitch is een **nominale** toonhoogte.
+Een bend kan een andere werkelijk klinkende toonhoogte hebben; een slide kan een continu
+toonhoogteverloop omvatten. Omdat techniekherkenning ontbreekt, is de techniek **onbekend**,
+niet bewezen afwezig. Het extraheren van fretnummers is niet hetzelfde als volledige
+muzikale transcriptie. De oorspronkelijke PDF-geometrie en tekstobjecten blijven in
+`pdf_report.json` beschikbaar voor toekomstige techniekherkenning.
 
 ## Wat NIET wordt ondersteund
 
@@ -101,6 +138,9 @@ voordat de referentie als ground truth gebruikt mag worden.
 
 ## Bewijsstatus
 
-De tests draaien op synthetische met reportlab gegenereerde vector-PDF's en op
-handmatig opgebouwde inspectierapporten. Er is **geen** betrouwbaarheidsclaim gedaan
-voor echte muziek-PDF's zolang alleen zulke fixtures zijn getest.
+De regressietests draaien op synthetische, zelfstandig gegenereerde vector-PDF's en op
+handmatig opgebouwde inspectierapporten. Daarnaast is de lokale pilotpagina daadwerkelijk
+verwerkt en is alléén het eerste systeem onafhankelijk handmatig gecontroleerd op
+volgorde, snaar en fret. Er wordt **geen** betrouwbaarheidsclaim gedaan voor de overige
+systemen, voor timing/ritme of voor overeenkomst met audio. Zie
+`docs/PHASE2A2_RESULTS.md` voor de gemeten pilotresultaten.

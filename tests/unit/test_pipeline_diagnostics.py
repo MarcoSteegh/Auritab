@@ -48,3 +48,27 @@ def test_diagnostic_pipeline_writes_events_and_cache_outputs(tmp_path, monkeypat
     assert raw["source_onset_s"] != raw["processed_onset_s"]
     assert raw["model_frame_onset_s"] == 0.31
     assert config.exists()
+
+
+def test_gypsy_jazz_profile_preserves_fast_candidates(tmp_path, monkeypatch):
+    audio = tmp_path / "tone.wav"
+    samples = np.zeros(44100, dtype=np.float32)
+    samples[5000:35000] = 0.2
+    sf.write(audio, samples, 22050)
+    seen: dict[str, float | str] = {}
+
+    def fake_transcribe(path, onset_threshold, frame_threshold, minimum_note_length_ms, **kwargs):
+        seen["minimum_note_length_ms"] = minimum_note_length_ms
+        return [RawNote(0.31, 0.34, 64, 0.8, candidate_id="bp-000001")]
+
+    monkeypatch.setattr("auritab.pipeline.transcribe_notes", fake_transcribe)
+    result = transcribe(
+        audio,
+        TranscribeOptions(
+            tuning=parse_tuning("eadgbe"),
+            bpm=120,
+            profile="gypsy_jazz",
+        ),
+    )
+    assert seen["minimum_note_length_ms"] == 40.0
+    assert result.score.n_notes == 1

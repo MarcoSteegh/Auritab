@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import csv
 import json
+import math
 import re
+import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -24,6 +26,8 @@ class TextItem:
     height: float
     font: str
     font_size: float
+    effective_font_size: float
+    object_id: str
 
 
 class PdfInspectionError(RuntimeError):
@@ -36,6 +40,28 @@ def _reader():
     except ImportError as exc:
         raise PdfInspectionError("Install the optional pypdf dependency to inspect PDFs") from exc
     return PdfReader
+
+
+def _effective_font_size(font_size: float, cm: Any, tm: Any) -> float:
+    """Font size in page points, including text-matrix and CTM scaling.
+
+    PDF ``Td``/``Tm`` positions denote the glyph *baseline*. The vertical unit
+    vector of text space, transformed by Tm and the current transformation
+    matrix, gives the rendered height scale. A degenerate matrix falls back to
+    the largest scale present in the CTM, then to the nominal font size.
+    """
+    size = abs(float(font_size))
+    try:
+        ux = float(tm[2]) * float(cm[0]) + float(tm[3]) * float(cm[2])
+        uy = float(tm[2]) * float(cm[1]) + float(tm[3]) * float(cm[3])
+        scale = math.hypot(ux, uy)
+        if not math.isfinite(scale) or scale <= 1e-6:
+            scale = max(math.hypot(float(cm[0]), float(cm[1])), math.hypot(float(cm[2]), float(cm[3])))
+        if not math.isfinite(scale) or scale <= 1e-6:
+            scale = 1.0
+        return size * scale
+    except (TypeError, ValueError, IndexError):
+        return size
 
 
 # Conservative vector-path inspection. pypdf is BSD-3-Clause licensed (compatible with
@@ -135,6 +161,20 @@ def _pdf_path_geometry(page) -> tuple[list[dict[str, Any]], int]:
     return lines, vector_count
 
 
+def _split_staff_runs(ys: list[float]) -> list[list[float]]:
+    """Splits gelijksoortige lijnafstanden in systemen, zonder globale minimum-afstand."""
+    if len(ys) < 2:
+        return [ys]
+    gaps = [ys[index + 1] - ys[index] for index in range(len(ys) - 1)]
+    biggest = max(gaps)
+    position = gaps.index(biggest)
+    left = gaps[position - 1] if position > 0 else biggest
+    right = gaps[position + 1] if position + 1 < len(gaps) else biggest
+    if biggest > 1.75 * min(left, right):
+        return _split_staff_runs(ys[: position + 1]) + _split_staff_runs(ys[position + 1 :])
+    return [ys]
+
+
 def _staff_candidates(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Find evenly spaced sets of five or six long parallel horizontal strokes."""
     horizontal = sorted(
@@ -160,18 +200,10 @@ def _staff_candidates(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ys = sorted({round(y, 2) for y in group["ys"]})
         if len(ys) < 5:
             continue
-        # Eén pagina kan meerdere systemen met dezelfde x-omvang bevatten. Splits
-        # daarom op grote y-sprongen; de kleinste afstand is de snaarafstand.
-        diffs = [ys[i + 1] - ys[i] for i in range(len(ys) - 1) if ys[i + 1] > ys[i]]
-        if not diffs:
-            continue
-        base_spacing = min(diffs)
-        runs: list[list[float]] = [[ys[0]]]
-        for y, diff in zip(ys[1:], diffs, strict=True):
-            if diff > base_spacing * 1.75:
-                runs.append([y])
-            else:
-                runs[-1].append(y)
+        # Eén pagina kan meerdere systemen met dezelfde x-omvang bevatten, ook
+        # met onderling verschillende schaal. Splits op de grootste lokale
+        # y-sprong en bepaal daarna de snaarafstand per segment opnieuw.
+        runs = _split_staff_runs(ys)
         for run in runs:
             if len(run) not in (5, 6):
                 continue
@@ -214,7 +246,21 @@ def inspect_pdf(path: Path, *, page_number: int | None = None, max_fret: int = 3
             x = float(tm[4] * cm[0] + tm[5] * cm[2] + cm[4])
             y = float(tm[5] * cm[3] + tm[4] * cm[1] + cm[5])
             size = float(font_size)
-            _items.append(TextItem(_page, text, x, y, len(text) * size * 0.5, size, font, size))
+            effective_size = _effective_font_size(size, cm, tm)
+            _items.append(
+                TextItem(
+                    _page,
+                    text,
+                    x,
+                    y,
+                    len(text) * size * 0.5,
+                    size,
+                    font,
+                    size,
+                    effective_size,
+                    f"t{_page}-{len(_items) + 1}",
+                )
+            )
 
         try:
             page.extract_text(visitor_text=visit)
@@ -347,8 +393,19 @@ def write_inspection(report: dict[str, Any], output_dir: Path) -> None:
         json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     with (out / "pdf_text_objects.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-        fields = ["page", "text", "x", "y", "width", "height", "font", "font_size"]
-        writer = csv.DictWriter(stream, fieldnames=fields)
+        fields = [
+            "page",
+            "object_id",
+            "text",
+            "x",
+            "y",
+            "width",
+            "height",
+            "font",
+            "font_size",
+            "effective_font_size",
+        ]
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(item for page in report["pages"] for item in page["text_objects"])
     with (out / "pdf_lines.csv").open("w", encoding="utf-8-sig", newline="") as stream:
@@ -377,6 +434,7 @@ def write_pdf_summary(
     annotations = data.get("candidate_annotations", [])
     rejected = data.get("rejected_candidates", [])
     warnings = data.get("warnings", [])
+    system_diagnostics = data.get("system_diagnostics", [])
     pages = []
     for page in report.get("pages", []):
         page_number = page["page"]
@@ -386,6 +444,11 @@ def write_pdf_summary(
         ambiguous = [item for item in page_annotations if item.get("status") == "ambiguous"]
         event_ids = {item["event_id"] for item in accepted if item.get("event_id")}
         systems = page.get("tab_systems", [])
+        page_systems = [
+            {key: value for key, value in item.items() if key != "page"}
+            for item in system_diagnostics
+            if item.get("page") == page_number
+        ]
         rejection_reasons: dict[str, int] = {}
         for item in page_rejected:
             reason = str(item.get("reason", "unknown"))
@@ -425,6 +488,8 @@ def write_pdf_summary(
                 "double_digit_fret_count": sum(1 for item in accepted if int(item.get("fret", 0)) >= 10),
                 "warnings_count": sum(1 for warning in warnings if f"Page {page_number}" in warning),
                 "geometry_status": page.get("geometry_status"),
+                # Additief: per-systeemdiagnostiek voor verticale uitlijning.
+                "systems": page_systems,
             }
         )
     summary = {
@@ -443,7 +508,215 @@ def write_pdf_summary(
     output.mkdir(parents=True, exist_ok=True)
     path = output / "pdf_summary.json"
     path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    fields = [
+        "page",
+        "system_index",
+        "object_id",
+        "original_text",
+        "normalized_text",
+        "font",
+        "font_size",
+        "effective_font_size",
+        "x",
+        "original_y",
+        "corrected_y",
+        "baseline_offset",
+        "nearest_line_y",
+        "nearest_string_index",
+        "distance_before",
+        "distance_after",
+        "distance_threshold",
+        "classification",
+        "decision",
+        "rejection_reason",
+        "event_index",
+    ]
+    with (output / "fret_assignment_debug.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(data.get("fret_assignment_debug", []))
     return path
+
+
+def _placement_for_number(
+    item: dict[str, Any], systems: list[dict[str, Any]], page_number: int, ordinal: int
+) -> dict[str, Any]:
+    """Bepaal het systeem en de ruwe (baseline) afstand tot de dichtstbijzijnde snaar."""
+    original = str(item.get("text", ""))
+    normalized = original.strip()
+    x_left = float(item.get("x", 0.0))
+    text_width = max(0.0, float(item.get("width", 0.0)))
+    center_x = x_left + text_width / 2
+    y = float(item.get("y", 0.0))
+    font_size = float(item.get("font_size", 0.0))
+    effective_font_size = float(item.get("effective_font_size", font_size)) or font_size
+    best: dict[str, Any] | None = None
+    saw_x_range = False
+    for index, system in enumerate(systems):
+        if not float(system["x1"]) <= center_x <= float(system["x2"]):
+            continue
+        saw_x_range = True
+        ys = [float(value) for value in system["y_positions"]]
+        spacing = float(system["string_spacing_pt"])
+        nearest = min(range(6), key=lambda position: abs(y - ys[position]))
+        distance = abs(y - ys[nearest])
+        candidate = {
+            "system_index": index,
+            "spacing": spacing,
+            "ys": ys,
+            "nearest_line_y": ys[nearest],
+            "nearest_string_index": nearest,
+            "distance_before": distance,
+        }
+        if best is None or distance < best["distance_before"]:
+            best = candidate
+    if best is None:
+        classification = "numeric_outside_tab_region"
+        nearest_line_y = None
+        nearest_string = None
+        distance = None
+        spacing = 12.0
+        threshold = None
+        system_index = None
+    else:
+        spacing = best["spacing"]
+        threshold = spacing * 0.35
+        system_index = best["system_index"]
+        nearest_line_y = best["nearest_line_y"]
+        nearest_string = best["nearest_string_index"]
+        distance = best["distance_before"]
+        # Ruime voorselectie voor kalibratie; de uiteindelijke tolerantie blijft
+        # conservatief (0.35 * lokale snaarafstand).
+        classification = (
+            "plausible_fret_candidate"
+            if best["distance_before"] <= spacing * 0.75
+            else "numeric_annotation_near_system"
+        )
+    return {
+        "page": page_number,
+        "system_index": system_index,
+        "object_id": str(item.get("object_id") or f"p{page_number}-n{ordinal + 1}"),
+        "original_text": original,
+        "normalized_text": normalized,
+        "font": str(item.get("font", "unknown")),
+        "font_size": font_size,
+        "effective_font_size": effective_font_size,
+        "x": center_x,
+        "x_left": x_left,
+        "x_right": x_left + text_width,
+        "original_y": y,
+        "fret": int(normalized),
+        "ys": best["ys"] if best is not None else [],
+        "spacing": spacing,
+        "nearest_line_y": nearest_line_y,
+        "nearest_string_index": nearest_string,
+        "distance_before": distance,
+        "distance_threshold": threshold,
+        "classification": classification,
+        "saw_x_range": saw_x_range,
+    }
+
+
+def _calibrate_offsets(placements: list[dict[str, Any]]) -> dict[tuple[str, float], dict[str, Any]]:
+    """Robuuste, schaalbewuste baseline-offset per font-/groottegroep."""
+    groups: dict[tuple[str, float], list[dict[str, Any]]] = {}
+    for placement in placements:
+        if placement["classification"] != "plausible_fret_candidate":
+            continue
+        key = (placement["font"], round(float(placement["effective_font_size"]), 2))
+        groups.setdefault(key, []).append(placement)
+    result: dict[tuple[str, float], dict[str, Any]] = {}
+    for key, items in groups.items():
+        residuals: list[float] = []
+        spacings: list[float] = []
+        for item in items:
+            spacing = float(item["spacing"])
+            # Alleen plausibele baseline-correcties: geen annotaties en geen
+            # bijna volledige snaarverschuiving (periodieke ambiguïteit).
+            residual = float(item["nearest_line_y"]) - float(item["original_y"])
+            if -0.02 * spacing <= residual <= 0.45 * spacing:
+                residuals.append(residual)
+                spacings.append(spacing)
+        font_size = key[1]
+        median_spacing = statistics.median(spacings) if spacings else 12.0
+        prior = min(0.35 * font_size, 0.45 * median_spacing)
+        if len(residuals) < 3:
+            result[key] = {
+                "offset": prior,
+                "method": "font_metric_fallback",
+                "confidence": "low",
+                "sample_count": len(residuals),
+            }
+            continue
+        offset = statistics.median(residuals)
+        limit = 0.45 * min(spacings)
+        if offset < 0.02 * min(spacings):
+            result[key] = {
+                "offset": 0.0,
+                "method": "on_line_group",
+                "confidence": "medium",
+                "sample_count": len(residuals),
+            }
+        elif offset <= limit:
+            spread = max(abs(value - offset) for value in residuals)
+            confidence = "high" if len(residuals) >= 5 and spread <= 0.08 * min(spacings) else "medium"
+            result[key] = {
+                "offset": offset,
+                "method": "calibrated_median",
+                "confidence": confidence,
+                "sample_count": len(residuals),
+            }
+        else:
+            result[key] = {
+                "offset": prior,
+                "method": "font_metric_fallback",
+                "confidence": "low",
+                "sample_count": len(residuals),
+            }
+    return result
+
+
+def _debug_row(
+    placement: dict[str, Any],
+    *,
+    decision: str,
+    rejection_reason: str = "",
+    corrected_y: float | None = None,
+    baseline_offset: float | None = None,
+    nearest_line_y: float | None = None,
+    nearest_string_index: int | None = None,
+    distance_after: float | None = None,
+    event_index: int | None = None,
+) -> dict[str, Any]:
+    return {
+        "page": placement["page"],
+        "system_index": placement["system_index"],
+        "object_id": placement["object_id"],
+        "original_text": placement["original_text"],
+        "normalized_text": placement["normalized_text"],
+        "font": placement["font"],
+        "font_size": round(float(placement["font_size"]), 3),
+        "effective_font_size": round(float(placement["effective_font_size"]), 3),
+        "x": round(float(placement["x"]), 3),
+        "original_y": round(float(placement["original_y"]), 3),
+        "corrected_y": round(corrected_y, 3) if corrected_y is not None else "",
+        "baseline_offset": round(baseline_offset, 3) if baseline_offset is not None else "",
+        "nearest_line_y": round(nearest_line_y, 3) if nearest_line_y is not None else "",
+        "nearest_string_index": nearest_string_index if nearest_string_index is not None else "",
+        "distance_before": (
+            round(float(placement["distance_before"]), 3) if placement["distance_before"] is not None else ""
+        ),
+        "distance_after": round(distance_after, 3) if distance_after is not None else "",
+        "distance_threshold": (
+            round(float(placement["distance_threshold"]), 3)
+            if placement["distance_threshold"] is not None
+            else ""
+        ),
+        "classification": placement["classification"],
+        "decision": decision,
+        "rejection_reason": rejection_reason,
+        "event_index": event_index if event_index is not None else "",
+    }
 
 
 def extract_six_line_tab_draft(
@@ -470,94 +743,232 @@ def extract_six_line_tab_draft(
     }
     warnings, parts, annotations = [], [], []
     rejected: list[dict[str, Any]] = []
+    debug_rows: list[dict[str, Any]] = []
+    system_diagnostics: list[dict[str, Any]] = []
     for page in report.get("pages", []):
+        page_number = page["page"]
         # Leesvolgorde: bovenste systeem eerst.
         systems = sorted(
             (system for system in page.get("six_line_candidates", []) if system["line_count"] == 6),
-            key=lambda system: -system["y_positions"][0],
+            key=lambda system: -float(system["y_positions"][0]),
         )
         numeric = [
             item
             for item in page.get("numeric_text_objects", [])
-            if re.fullmatch(r"\s*\d{1,2}\s*", item["text"]) and 0 <= int(item["text"].strip()) <= max_fret
+            if re.fullmatch(r"\s*\d{1,2}\s*", str(item["text"]))
+            and 0 <= int(str(item["text"]).strip()) <= max_fret
         ]
+        debug_by_id: dict[str, dict[str, Any]] = {}
         if not systems:
             if page.get("tab_systems"):
-                warnings.append(f"Page {page['page']}: five-line notation is not interpreted as guitar TAB.")
-            for item in numeric:
+                warnings.append(f"Page {page_number}: five-line notation is not interpreted as guitar TAB.")
+            for index, item in enumerate(numeric):
+                placement = _placement_for_number(item, systems, page_number, index)
+                reason = "no_six_line_system"
                 rejected.append(
                     {
-                        "page": page["page"],
-                        "text": item["text"].strip(),
-                        "x": item["x"],
-                        "y": item["y"],
-                        "reason": "no_six_line_system",
+                        "page": page_number,
+                        "text": placement["normalized_text"],
+                        "x": placement["x"],
+                        "y": placement["original_y"],
+                        "reason": reason,
+                        "object_id": placement["object_id"],
+                        "original_text": placement["original_text"],
+                        "normalized_text": placement["normalized_text"],
+                        "font": placement["font"],
+                        "font_size": placement["font_size"],
+                        "effective_font_size": placement["effective_font_size"],
+                        "system_index": None,
+                        "classification": placement["classification"],
+                        "distance_before": placement["distance_before"],
                     }
                 )
+                debug_rows.append(_debug_row(placement, decision="rejected", rejection_reason=reason))
             continue
+
+        placements = [
+            _placement_for_number(item, systems, page_number, index) for index, item in enumerate(numeric)
+        ]
+        calibration = _calibrate_offsets(placements)
         located: list[dict[str, Any]] = []
-        for item in numeric:
-            center_x = float(item["x"]) + max(0.0, float(item.get("width", 0.0))) / 2
-            placed = False
-            saw_x_range = False
-            closest_distance: float | None = None
-            for system_index, system in enumerate(systems):
-                ys, spacing = system["y_positions"], system["string_spacing_pt"]
-                if not system["x1"] <= center_x <= system["x2"]:
-                    continue
-                saw_x_range = True
-                nearest = min(range(6), key=lambda index: abs(item["y"] - ys[index]))
-                distance = abs(item["y"] - ys[nearest])
-                closest_distance = distance if closest_distance is None else min(closest_distance, distance)
-                if distance <= spacing * 0.35:
-                    text_width = max(0.0, float(item.get("width", 0.0)))
-                    located.append(
-                        {
-                            "x": center_x,
-                            "x_left": float(item["x"]),
-                            "x_right": float(item["x"]) + text_width,
-                            "y": float(item["y"]),
-                            "string": nearest,
-                            "fret": int(item["text"].strip()),
-                            "page": page["page"],
-                            "font_size": float(item.get("font_size", 0.0)),
-                            "system_index": system_index,
-                        }
-                    )
-                    placed = True
-                    break
-            if not placed:
+        for placement in placements:
+            if placement["classification"] != "plausible_fret_candidate":
+                reason = "too_far_from_string" if placement["saw_x_range"] else "outside_system_x_range"
                 rejected.append(
                     {
-                        "page": page["page"],
-                        "text": item["text"].strip(),
-                        "x": item["x"],
-                        "y": item["y"],
-                        "reason": ("too_far_from_string" if saw_x_range else "outside_system_x_range"),
-                        "distance_pt": closest_distance,
+                        "page": page_number,
+                        "text": placement["normalized_text"],
+                        "x": placement["x"],
+                        "y": placement["original_y"],
+                        "reason": reason,
+                        "object_id": placement["object_id"],
+                        "original_text": placement["original_text"],
+                        "normalized_text": placement["normalized_text"],
+                        "font": placement["font"],
+                        "font_size": placement["font_size"],
+                        "effective_font_size": placement["effective_font_size"],
+                        "system_index": placement["system_index"],
+                        "classification": placement["classification"],
+                        "distance_before": placement["distance_before"],
                     }
                 )
+                row = _debug_row(placement, decision="rejected", rejection_reason=reason)
+                debug_rows.append(row)
+                debug_by_id[placement["object_id"]] = row
+                continue
+            key = (placement["font"], round(float(placement["effective_font_size"]), 2))
+            group = calibration[key]
+            ys = placement["ys"]
+            threshold = float(placement["distance_threshold"])
+            options = []
+            for offset in sorted({0.0, float(group["offset"])}):
+                corrected_y = float(placement["original_y"]) + offset
+                nearest = min(range(6), key=lambda position: abs(corrected_y - ys[position]))
+                options.append(
+                    {
+                        "offset": offset,
+                        "corrected_y": corrected_y,
+                        "nearest": nearest,
+                        "line": ys[nearest],
+                        "distance": abs(corrected_y - ys[nearest]),
+                    }
+                )
+            accepted_options = [option for option in options if option["distance"] <= threshold]
+            reason = ""
+            chosen = (
+                min(accepted_options, key=lambda option: (option["distance"], -option["offset"]))
+                if accepted_options
+                else options[-1]
+            )
+            if len({option["nearest"] for option in accepted_options}) > 1:
+                decision = "ambiguous"
+                warnings.append(
+                    f"Page {page_number}: object {placement['object_id']} near x={placement['x']:.1f} has "
+                    "two plausible string assignments; no fret was accepted."
+                )
+            elif accepted_options:
+                decision = "accepted"
+            else:
+                decision = "rejected"
+                reason = "too_far_from_string"
+                rejected.append(
+                    {
+                        "page": page_number,
+                        "text": placement["normalized_text"],
+                        "x": placement["x"],
+                        "y": placement["original_y"],
+                        "reason": reason,
+                        "object_id": placement["object_id"],
+                        "original_text": placement["original_text"],
+                        "normalized_text": placement["normalized_text"],
+                        "font": placement["font"],
+                        "font_size": placement["font_size"],
+                        "effective_font_size": placement["effective_font_size"],
+                        "system_index": placement["system_index"],
+                        "classification": placement["classification"],
+                        "distance_before": placement["distance_before"],
+                        "distance_after": chosen["distance"],
+                        "distance_threshold": threshold,
+                        "nearest_string_index": chosen["nearest"],
+                    }
+                )
+            row = _debug_row(
+                placement,
+                decision=decision,
+                rejection_reason=reason if decision == "rejected" else "",
+                corrected_y=chosen["corrected_y"],
+                baseline_offset=chosen["offset"],
+                nearest_line_y=chosen["line"],
+                nearest_string_index=chosen["nearest"],
+                distance_after=chosen["distance"],
+            )
+            debug_rows.append(row)
+            debug_by_id[placement["object_id"]] = row
+            if decision == "rejected":
+                continue
+            record = {
+                "x": placement["x"],
+                "x_left": placement["x_left"],
+                "x_right": placement["x_right"],
+                "y": placement["original_y"],
+                "corrected_y": chosen["corrected_y"],
+                "baseline_offset": chosen["offset"],
+                "string": chosen["nearest"],
+                "fret": placement["fret"],
+                "page": page_number,
+                "font_size": placement["font_size"],
+                "effective_font_size": placement["effective_font_size"],
+                "font": placement["font"],
+                "object_id": placement["object_id"],
+                "original_text": placement["original_text"],
+                "normalized_text": placement["normalized_text"],
+                "system_index": placement["system_index"],
+                "distance_before": placement["distance_before"],
+                "distance_after": chosen["distance"],
+                "distance_threshold": threshold,
+                "nearest_line_y": chosen["line"],
+                "alignment_method": group["method"],
+                "alignment_confidence": group["confidence"],
+                "status": decision,
+            }
+            if decision == "accepted":
+                located.append(record)
+            else:
+                # Blijf zichtbaar in annotaties en diagnostics, maar nooit als score-event.
+                annotations.append(
+                    {
+                        **record,
+                        "event_id": None,
+                        "decision": "ambiguous",
+                        "rejection_reason": "",
+                    }
+                )
+
         # Tekst die cijfers bevat maar geen schoon 1-2-cijferig fretnummer is,
         # wordt expliciet afgewezen in plaats van stil genegeerd.
-        numeric_keys = {(item["text"], item["x"], item["y"]) for item in numeric}
+        numeric_keys = {(item.get("text"), item.get("x"), item.get("y")) for item in numeric}
         for item in page.get("text_objects", []):
+            text = str(item.get("text", ""))
+            if not text.strip():
+                continue
             if (
-                any(character.isdigit() for character in item["text"])
-                and (item["text"], item["x"], item["y"]) not in numeric_keys
+                any(character.isdigit() for character in text)
+                and (item.get("text"), item.get("x"), item.get("y")) not in numeric_keys
             ):
+                placement = _placement_for_number(
+                    {**item, "text": text.strip()[:2] if text.strip()[:2].isdigit() else "0"},
+                    systems,
+                    page_number,
+                    len(placements),
+                )
+                placement["original_text"] = text
+                placement["normalized_text"] = text.strip()
+                placement["classification"] = "non_numeric_digit_text"
+                reason = "not_a_single_fret_number"
                 rejected.append(
                     {
-                        "page": page["page"],
-                        "text": item["text"].strip(),
-                        "x": item["x"],
-                        "y": item["y"],
-                        "reason": "not_a_single_fret_number",
+                        "page": page_number,
+                        "text": text.strip(),
+                        "x": placement["x"],
+                        "y": placement["original_y"],
+                        "reason": reason,
+                        "object_id": placement["object_id"],
+                        "original_text": text,
+                        "normalized_text": text.strip(),
+                        "font": placement["font"],
+                        "font_size": placement["font_size"],
+                        "effective_font_size": placement["effective_font_size"],
+                        "system_index": placement["system_index"],
+                        "classification": placement["classification"],
+                        "distance_before": placement["distance_before"],
                     }
                 )
+                debug_rows.append(_debug_row(placement, decision="rejected", rejection_reason=reason))
 
         # Koppel kandidaten per systeem: hetzelfde x-coördinaat in twee
         # verschillende systemen is geen akkoord en geen duplicaat.
         events: list[dict[str, Any]] = []
+        system_event_counts = [0] * len(systems)
         for system_index, system in enumerate(systems):
             # Close x coordinates on different strings indicate a chord, but two
             # non-overlapping frets on the same string are sequential notes. Do not
@@ -568,7 +979,7 @@ def extract_six_line_tab_draft(
                 (candidate for candidate in located if candidate["system_index"] == system_index),
                 key=lambda candidate: candidate["x"],
             )
-            x_tolerance = max(1.5, system["string_spacing_pt"] * 0.55)
+            x_tolerance = max(1.5, float(system["string_spacing_pt"]) * 0.55)
             clusters: list[dict[str, Any]] = []
             for candidate in system_candidates:
                 if not clusters or candidate["x"] - clusters[-1]["anchor_x"] > x_tolerance:
@@ -611,8 +1022,11 @@ def extract_six_line_tab_draft(
                     ]
                     for candidate in duplicate_candidates:
                         candidate["status"] = "ambiguous"
+                        row = debug_by_id.get(candidate["object_id"])
+                        if row is not None:
+                            row["decision"] = "ambiguous"
                     warnings.append(
-                        f"Page {page['page']}: multiple fret-like numbers on string(s) "
+                        f"Page {page_number}: multiple fret-like numbers on string(s) "
                         f"{', '.join(str(value) for value in sorted(duplicate_strings))} near "
                         f"x={cluster['anchor_x']:.1f}; ambiguous string candidates excluded."
                     )
@@ -620,7 +1034,7 @@ def extract_six_line_tab_draft(
                 # but an event with no confidently assigned notes is not imported as a score event.
                 notes = sorted(by_string.values(), key=lambda note: note["string"])
                 if notes:
-                    event_id = f"pdf-p{page['page']}-e{len(events)}"
+                    event_id = f"pdf-p{page_number}-e{len(events)}"
                     events.append(
                         {
                             "id": event_id,
@@ -634,6 +1048,7 @@ def extract_six_line_tab_draft(
                             "notes": notes,
                         }
                     )
+                    system_event_counts[system_index] += 1
                 else:
                     event_id = None
                 for candidate in group_items:
@@ -642,15 +1057,89 @@ def extract_six_line_tab_draft(
                             **candidate,
                             "event_id": event_id,
                             "status": candidate.get("status", "accepted"),
+                            "decision": candidate.get("status", "accepted"),
+                            "rejection_reason": "",
                         }
                     )
+                    row = debug_by_id.get(candidate["object_id"])
+                    if row is not None and event_id is not None:
+                        row["event_index"] = len(events) - 1
+
+        for index, system in enumerate(systems):
+            page_annotations = [
+                item for item in annotations if item["page"] == page_number and item["system_index"] == index
+            ]
+            accepted_items = [item for item in page_annotations if item["status"] == "accepted"]
+            ambiguous_items = [item for item in page_annotations if item["status"] == "ambiguous"]
+            region_rejects = [
+                item
+                for item in rejected
+                if item.get("page") == page_number and item.get("system_index") == index
+            ]
+            region_placements = [item for item in placements if item["system_index"] == index]
+            plausible = [
+                item for item in region_placements if item["classification"] == "plausible_fret_candidate"
+            ]
+            used_offsets = sorted({round(float(item["baseline_offset"]), 3) for item in accepted_items})
+            before = [float(item["distance_before"]) for item in accepted_items]
+            after = [float(item["distance_after"]) for item in accepted_items]
+            reasons = Counter(str(item["reason"]) for item in region_rejects)
+            notes_per_string = Counter(str(item["string"]) for item in accepted_items)
+            diagnostics = {
+                "page": page_number,
+                "system_index": index,
+                "string_line_positions": [float(value) for value in system["y_positions"]],
+                "mean_string_spacing": round(float(system["string_spacing_pt"]), 3),
+                "x_min": float(system["x1"]),
+                "x_max": float(system["x2"]),
+                "numeric_objects_in_region": len(region_placements),
+                "plausible_fret_candidates": len(plausible),
+                "accepted_fret_tokens": len(accepted_items),
+                "ambiguous_fret_tokens": len(ambiguous_items),
+                "rejected_fret_tokens": len(region_rejects),
+                "extracted_events": system_event_counts[index],
+                "extracted_notes": len(accepted_items),
+                "notes_per_string": dict(sorted(notes_per_string.items())),
+                "rejection_reasons": dict(sorted(reasons.items())),
+                "alignment_method": (
+                    ", ".join(sorted({str(item["alignment_method"]) for item in accepted_items})) or "none"
+                ),
+                "alignment_confidence": (
+                    min(
+                        (str(item["alignment_confidence"]) for item in accepted_items),
+                        key=lambda value: {"low": 0, "medium": 1, "high": 2}.get(value, 0),
+                        default="none",
+                    )
+                ),
+                "baseline_offsets_pt": used_offsets,
+                "distance_before_pt": {
+                    "median": round(statistics.median(before), 3) if before else None,
+                    "max": round(max(before), 3) if before else None,
+                },
+                "distance_after_pt": {
+                    "median": round(statistics.median(after), 3) if after else None,
+                    "max": round(max(after), 3) if after else None,
+                },
+            }
+            system_diagnostics.append(diagnostics)
+            if len(plausible) >= 5 and len(accepted_items) <= max(1, len(plausible) // 5):
+                warnings.append(
+                    f"Page {page_number}: system {index} has {len(plausible)} plausible numeric fret objects "
+                    f"but only {len(accepted_items)} accepted; check vertical alignment."
+                )
+            elif not plausible and not accepted_items:
+                warnings.append(
+                    f"Page {page_number}: system {index} has no plausible numeric fret objects; "
+                    "treated as empty."
+                )
         if events:
-            parts.append({"id": f"lead-p{page['page']}", "role": "lead", "events": events})
+            parts.append({"id": f"lead-p{page_number}", "role": "lead", "events": events})
     draft["parts"] = parts
     if parts:
         warnings.append(
             "Unverified geometry draft; manually review measures, techniques, ties, "
-            "repeats, and TAB semantics."
+            "repeats, and TAB semantics. Fret numbers are physical positions; derived MIDI "
+            "pitches are nominal and bends/slides are not detected."
         )
     else:
         warnings.append("No supported six-line TAB layout found; numeric objects were not imported as frets.")
@@ -660,9 +1149,15 @@ def extract_six_line_tab_draft(
         "warnings": warnings,
         "candidate_annotations": annotations,
         "rejected_candidates": rejected,
+        "fret_assignment_debug": debug_rows,
+        "system_diagnostics": system_diagnostics,
         "limitations": [
             "Numbers are treated as frets only when located on a detected six-line system.",
+            "A PDF text position is a baseline; the vertical offset is calibrated per font/size group "
+            "from geometrically plausible candidates, with a conservative font-metric fallback.",
             "Measure numbers, techniques, ties, repeats, and custom-font glyphs are not decoded.",
+            "Fret numbers are physical positions; MIDI pitch is nominal. Missing bend/slide detection "
+            "means unknown, not proven absent.",
             "Closely spaced values and ambiguous same-string collisions require manual review.",
         ],
     }
