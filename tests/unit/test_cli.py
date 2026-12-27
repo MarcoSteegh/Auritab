@@ -31,6 +31,23 @@ def test_parser_defaults():
     assert args.profile == "default"
 
 
+def test_parser_accepts_collapse_cluster_and_onset_assist_options():
+    args = build_parser().parse_args(
+        [
+            "transcribe",
+            "solo.wav",
+            "--lead-selection",
+            "collapse_cluster",
+            "--onset-assist",
+            "--onset-assist-selection",
+            "highest_onset",
+        ]
+    )
+    assert args.lead_selection == "collapse_cluster"
+    assert args.onset_assist is True
+    assert args.onset_assist_selection == "highest_onset"
+
+
 def make_edit_score() -> Score:
     return Score(
         tuning=parse_tuning("eadgbe"),

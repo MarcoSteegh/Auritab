@@ -72,3 +72,67 @@ def test_gypsy_jazz_profile_preserves_fast_candidates(tmp_path, monkeypatch):
     )
     assert seen["minimum_note_length_ms"] == 40.0
     assert result.score.n_notes == 1
+
+
+def test_onset_assist_metadata_and_recovery_history(tmp_path, monkeypatch):
+    audio = tmp_path / "tone.wav"
+    samples = np.zeros(44100, dtype=np.float32)
+    samples[5000:35000] = 0.2
+    sf.write(audio, samples, 22050)
+
+    def fake_transcribe(
+        path,
+        onset_threshold,
+        frame_threshold,
+        minimum_note_length_ms,
+        **kwargs,
+    ):
+        assert kwargs["onset_assist"] is True
+        note = RawNote(
+            0.31,
+            0.41,
+            64,
+            0.8,
+            candidate_id="bp-000000",
+            detection_source="basic_pitch_onset_recovery",
+        )
+        return [note]
+
+    monkeypatch.setattr("auritab.pipeline.transcribe_notes", fake_transcribe)
+    result = transcribe(
+        audio,
+        TranscribeOptions(
+            tuning=parse_tuning("eadgbe"),
+            bpm=120,
+            onset_assist=True,
+            onset_assist_threshold=0.6,
+            diagnostics=True,
+            workdir=tmp_path / "work",
+        ),
+    )
+    assert result.diagnostics_dir is not None
+    history = [
+        json.loads(line)
+        for line in (result.diagnostics_dir / "event_history.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    detector = next(entry for entry in history if entry["stage_name"] == "detector")
+    assert detector["parameters"]["detection_source"] == "basic_pitch_onset_recovery"
+    metadata = json.loads((result.diagnostics_dir / "run_metadata.json").read_text(encoding="utf-8"))
+    assert metadata["parameters"]["onset_assist"] is True
+    assert metadata["parameters"]["onset_assist_threshold"] == 0.6
+    assert "onset-assisted recovered candidates" in metadata["basic_pitch_notes_semantics"]
+
+
+def test_collapse_cluster_is_validated_by_pipeline():
+    import pytest
+
+    from auritab.errors import AuritabError
+    from auritab.pipeline import validate_options
+
+    options = TranscribeOptions(tuning=parse_tuning("eadgbe"), lead_selection="collapse_cluster")
+    validate_options(options)
+
+    bad = TranscribeOptions(tuning=parse_tuning("eadgbe"), lead_selection="nope")
+    with pytest.raises(AuritabError) as info:
+        validate_options(bad)
+    assert info.value.code == "E_ARG"

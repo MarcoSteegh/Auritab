@@ -49,3 +49,17 @@ def test_onset_recovery_skips_already_decoded_notes():
     recovered = _recover_from_onsets(activations, existing, min_onset_activation=0.55)
 
     assert recovered == []
+
+
+def test_recovered_note_below_clean_amplitude_threshold_is_dropped_by_clean():
+    from auritab.stages.clean import clean_notes
+
+    activations = _activations(
+        onset_peaks=[(10, 71, 0.9)],
+        note_peaks=[(10, 71, 0.07)],
+    )
+    recovered = _recover_from_onsets(activations, [], min_onset_activation=0.55)
+    assert [note.midi for note in recovered] == [71]
+
+    cleaned, _ = clean_notes(recovered, min_amplitude=0.10, min_duration_s=0.0)
+    assert cleaned == []

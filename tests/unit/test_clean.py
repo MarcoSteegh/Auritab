@@ -121,3 +121,21 @@ def test_collapse_cluster_prefers_upper_melody_then_bass():
     ]
     cleaned, _ = clean_notes(notes, lead_selection="collapse_cluster", lead_window_s=0.035)
     assert [n.midi for n in cleaned] == [71, 60]
+
+
+def test_lead_selection_logs_dropped_candidates_with_reason():
+    from auritab.diagnostics import HistoryEntry
+
+    notes = [
+        note(0.100, 0.500, 40, 0.95),
+        note(0.105, 0.500, 59, 0.45),
+        note(0.110, 0.500, 71, 0.58),
+    ]
+    history: list[HistoryEntry] = []
+    cleaned, warnings = clean_notes(
+        notes, lead_selection="collapse_cluster", lead_window_s=0.035, history=history
+    )
+    assert [n.midi for n in cleaned] == [71]
+    rejected = [h for h in history if h.action == "REJECT" and h.reason == "lead_selection"]
+    assert sorted(h.original_event_values["midi_pitch"] for h in rejected) == [40, 59]
+    assert any("filters of leadselectie" in w["message"] for w in warnings)

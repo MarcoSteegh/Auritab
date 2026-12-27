@@ -12,6 +12,18 @@ from auritab.stages.transcribe import RawNote
 # Boventonen die Basic Pitch soms als aparte noot teruggeeft.
 _HARMONIC_INTERVALS = (12, 19, 24, 28, 31, 34, 36, 38)
 
+LEAD_SELECTION_MODES = frozenset(
+    {"none", "upper_cluster", "strong_upper", "context_lead", "collapse_cluster"}
+)
+LEAD_SELECTION_MODES_TEXT = "none, upper_cluster, strong_upper, context_lead of collapse_cluster"
+
+_LEAD_MODE_MAP = {
+    "upper_cluster": "upper",
+    "strong_upper": "strong_upper",
+    "context_lead": "context_lead",
+    "collapse_cluster": "collapse_cluster",
+}
+
 
 def _overlap_ratio(a: RawNote, b: RawNote) -> float:
     start = max(a.onset_s, b.onset_s)
@@ -24,16 +36,15 @@ def _overlap_ratio(a: RawNote, b: RawNote) -> float:
 
 def _select_lead_candidates(
     notes: list[RawNote], window_s: float, *, mode: str = "upper", continuity_semitones: int = 7
-) -> list[RawNote]:
-    """Keep the strongest upper candidate per almost-simultaneous onset cluster.
+) -> tuple[list[RawNote], list[RawNote]]:
+    """Return (kept, dropped) lead candidates grouped by onset window.
 
-    This is a deliberately conservative diagnostic lead selector: it does not
-    discard a lower note if there is no upper note near it. The rule is meant
-    to separate a gypsy-jazz melody from comping bass without claiming to be a
-    trained voice separator.
+    This is a diagnostic voice-selection heuristic, not a trained separator.
+    Each mode collapses or prefers candidates for an almost-simultaneous onset
+    cluster and returns the notes it dropped so callers can log them.
     """
     if not notes:
-        return []
+        return [], []
     ordered = sorted(notes, key=lambda n: (n.onset_s, -n.midi, -n.amplitude))
     groups: list[list[RawNote]] = []
     for note in ordered:
@@ -42,28 +53,34 @@ def _select_lead_candidates(
         else:
             groups[-1].append(note)
     selected: list[RawNote] = []
+    dropped: list[RawNote] = []
     previous: RawNote | None = None
     for group in groups:
         if mode == "collapse_cluster":
-            # Collapse simultaneous overtones into one event. Prefer the melody
-            # candidate: highest amplitude in the upper register, falling back to
-            # the strongest note overall (so bass-only clusters survive).
+            # Collapse one event per onset cluster. The melody candidate is the
+            # strongest note in the upper register; if the cluster has only bass
+            # notes, the strongest bass note is kept. Trade-off: simultaneous
+            # bass + melody in the same cluster are reduced to a single note.
             upper = [n for n in group if n.midi >= 55]
             if upper:
-                selected.append(max(upper, key=lambda n: (n.amplitude, n.midi)))
+                chosen = max(upper, key=lambda n: (n.amplitude, n.midi))
             else:
-                selected.append(max(group, key=lambda n: n.amplitude))
+                chosen = max(group, key=lambda n: n.amplitude)
+            selected.append(chosen)
+            dropped.extend(n for n in group if n is not chosen)
             continue
         if mode == "strong_upper":
-            # Keep the highest strong candidate, preferring an upper register
-            # without dropping a genuinely weaker low note when the only
-            # upper candidate is below the amplitude floor.
+            # Keep the strongest upper candidate when it exists, otherwise keep
+            # all strong notes (this can keep more than one event in a cluster).
             upper = [n for n in group if n.midi >= 55 and n.amplitude >= 0.25]
             if upper:
-                selected.append(max(upper, key=lambda n: (n.amplitude, n.midi)))
+                chosen = max(upper, key=lambda n: (n.amplitude, n.midi))
+                kept_group = [chosen]
             else:
-                selected.extend(n for n in group if n.amplitude >= 0.25)
-            previous = selected[-1]
+                kept_group = [n for n in group if n.amplitude >= 0.25]
+            selected.extend(kept_group)
+            dropped.extend(n for n in group if n not in kept_group)
+            previous = selected[-1] if selected else None
             continue
         if mode == "context_lead":
             candidates = [n for n in group if n.amplitude >= 0.25]
@@ -76,17 +93,18 @@ def _select_lead_candidates(
                     upper = near
             if upper:
                 chosen = max(upper, key=lambda n: (n.amplitude, n.midi))
-                selected.append(chosen)
+                kept_group = [chosen]
                 previous = chosen
             else:
-                selected.extend(candidates)
+                kept_group = candidates
+            selected.extend(kept_group)
+            dropped.extend(n for n in group if n not in kept_group)
             continue
         upper = max(group, key=lambda n: n.midi)
-        if upper.midi >= 55:
-            selected.append(upper)
-        else:
-            selected.extend(group)
-    return selected
+        kept_group = [upper] if upper.midi >= 55 else list(group)
+        selected.extend(kept_group)
+        dropped.extend(n for n in group if n not in kept_group)
+    return selected, dropped
 
 
 def clean_notes(
@@ -103,10 +121,8 @@ def clean_notes(
     """Filtert zwakke/korte noten, onderdrukt harmonischen en dedupliceert."""
     if harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise ValueError("harmonic_filter_mode must be legacy, annotate_only, or disabled")
-    if lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead", "collapse_cluster"}:
-        raise ValueError(
-            "lead_selection must be none, upper_cluster, strong_upper, context_lead, or collapse_cluster"
-        )
+    if lead_selection not in LEAD_SELECTION_MODES:
+        raise ValueError(f"lead_selection must be {LEAD_SELECTION_MODES_TEXT}")
     history = history if history is not None else []
     warnings: list[dict] = []
     parameter_values = {
@@ -161,17 +177,26 @@ def clean_notes(
         for n in notes
         if n.amplitude >= min_amplitude and n.duration_s >= min_duration_s and 21 <= n.midi <= 108
     ]
-    if lead_selection in {"upper_cluster", "strong_upper", "context_lead", "collapse_cluster"} and kept:
-        mode = {
-            "upper_cluster": "upper",
-            "strong_upper": "strong_upper",
-            "context_lead": "context_lead",
-            "collapse_cluster": "collapse_cluster",
-        }[lead_selection]
-        kept = _select_lead_candidates(kept, lead_window_s, mode=mode)
+    if lead_selection in _LEAD_MODE_MAP and kept:
+        kept, lead_dropped = _select_lead_candidates(kept, lead_window_s, mode=_LEAD_MODE_MAP[lead_selection])
+        for note in lead_dropped:
+            history.append(
+                HistoryEntry(
+                    stage_name="clean",
+                    input_candidate_ids=[note.candidate_id],
+                    output_candidate_ids=[],
+                    action="REJECT",
+                    reason="lead_selection",
+                    parameters=parameter_values,
+                    original_event_values=note_values(note),
+                    resulting_event_values=None,
+                )
+            )
     dropped = len(notes) - len(kept)
     if dropped:
-        warnings.append({"kind": "filtered", "message": f"{dropped} zwakke of te korte noten genegeerd."})
+        warnings.append(
+            {"kind": "filtered", "message": f"{dropped} noten genegeerd door filters of leadselectie."}
+        )
 
     kept.sort(key=lambda n: (n.onset_s, n.midi))
 

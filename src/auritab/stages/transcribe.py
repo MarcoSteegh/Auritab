@@ -84,6 +84,10 @@ def _recover_from_onsets(
     reaches that threshold, so the decoder silently drops them. This pass
     looks for strong onset peaks that are not already covered by a decoded
     note and reinstates one short event per onset.
+
+    Known limitations: the pitch window is MIDI 55-76 (G3-E5), the onset
+    grouping window is 80 ms, and recovered amplitudes are note activations,
+    so recoveries below ``min_amplitude`` in the clean stage are still dropped.
     """
     onset = model_output.get("onset")
     note_act = model_output.get("note")

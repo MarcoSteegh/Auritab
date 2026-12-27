@@ -15,7 +15,11 @@ from typing import Any
 from auritab.diagnostics import HistoryEntry, note_values, write_diagnostics, write_json
 from auritab.errors import AuritabError
 from auritab.model.score import Score, validate_score
-from auritab.stages.clean import clean_notes
+from auritab.stages.clean import (
+    LEAD_SELECTION_MODES,
+    LEAD_SELECTION_MODES_TEXT,
+    clean_notes,
+)
 from auritab.stages.fret import FretOptions, assign_frets
 from auritab.stages.ingest import ingest
 from auritab.stages.rhythm import (
@@ -50,6 +54,8 @@ def _write_empty_diagnostics(
         "harmonic_filter_mode": options.harmonic_filter_mode,
         "lead_selection": options.lead_selection,
         "lead_window_s": options.lead_window_s,
+        "onset_assist": options.onset_assist,
+        "onset_assist_threshold": options.onset_assist_threshold,
         "dedupe_tolerance_s": options.dedupe_tolerance_s,
         "chord_tolerance_s": options.chord_tolerance_s,
     }
@@ -104,6 +110,7 @@ class TranscribeOptions:
     lead_window_s: float = 0.035
     onset_assist: bool = False
     onset_assist_threshold: float = 0.55
+    onset_assist_selection: str = "highest_note_activation"
     # Existing defaults are intentionally preserved for compatibility.
     minimum_note_length_ms: float = 127.7
     harmonic_filter_mode: str = "legacy"
@@ -147,22 +154,20 @@ def validate_options(options: TranscribeOptions) -> None:
             raise AuritabError("E_ARG", f"{name} mag niet negatief zijn.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "profile moet default of gypsy_jazz zijn.")
-    lead_selections = {
-        "none",
-        "upper_cluster",
-        "strong_upper",
-        "context_lead",
-        "collapse_cluster",
-    }
+    lead_selections = LEAD_SELECTION_MODES
     if options.lead_selection not in lead_selections:
         raise AuritabError(
             "E_ARG",
-            "lead_selection moet none, upper_cluster, strong_upper, context_lead of collapse_cluster zijn.",
+            f"lead_selection moet {LEAD_SELECTION_MODES_TEXT} zijn.",
         )
     if options.lead_window_s < 0:
         raise AuritabError("E_ARG", "lead_window_s mag niet negatief zijn.")
     if not 0.0 <= options.onset_assist_threshold <= 1.0:
         raise AuritabError("E_ARG", "onset_assist_threshold moet tussen 0 en 1 liggen.")
+    if options.onset_assist_selection not in {"highest_note_activation", "highest_onset"}:
+        raise AuritabError(
+            "E_ARG", "onset_assist_selection moet highest_note_activation of highest_onset zijn."
+        )
     if options.harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise AuritabError("E_ARG", "harmonic_filter_mode moet legacy, annotate_only of disabled zijn.")
 
@@ -242,6 +247,7 @@ def transcribe(
             cache_allowed=options.model_output_cache_path is not None,
             onset_assist=options.onset_assist,
             onset_assist_threshold=options.onset_assist_threshold,
+            onset_assist_selection=options.onset_assist_selection,
         )
         for note in raw_notes:
             history.append(
@@ -251,7 +257,7 @@ def transcribe(
                     output_candidate_ids=[note.candidate_id],
                     action="KEEP",
                     reason=None,
-                    parameters={"detection_source": "basic_pitch"},
+                    parameters={"detection_source": note.detection_source},
                     original_event_values=None,
                     resulting_event_values=note_values(note),
                 )
@@ -361,6 +367,7 @@ def transcribe(
                 "lead_window_s": options.lead_window_s,
                 "onset_assist": options.onset_assist,
                 "onset_assist_threshold": options.onset_assist_threshold,
+                "onset_assist_selection": options.onset_assist_selection,
                 "dedupe_tolerance_s": options.dedupe_tolerance_s,
                 "chord_tolerance_s": options.chord_tolerance_s,
                 "bpm": options.bpm,
@@ -494,7 +501,11 @@ def transcribe(
                     else None,
                     "basic_pitch_model_output_keys": ["note", "onset", "contour"],
                     "basic_pitch_decoded_events_key": "predict tuple element 3",
-                    "basic_pitch_notes_semantics": "decoded events only; no evidence for absent candidates",
+                    "basic_pitch_notes_semantics": (
+                        "raw Notes include decoded Basic Pitch events"
+                        + (" and onset-assisted recovered candidates" if options.onset_assist else "")
+                        + "; no evidence for absent candidates"
+                    ),
                 },
                 audio_metadata=ingested.audio_metadata,
                 raw_notes=raw_notes,

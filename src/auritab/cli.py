@@ -103,14 +103,14 @@ def _validate_options(options: TranscribeOptions) -> None:
         raise AuritabError("E_ARG", "Maximale fretspanne moet tussen 1 en 8 liggen.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "Profiel moet default of gypsy_jazz zijn.")
-    lead_selections = {
+    lead_selection_options = {
         "none",
         "upper_cluster",
         "strong_upper",
         "context_lead",
         "collapse_cluster",
     }
-    if options.lead_selection not in lead_selections:
+    if options.lead_selection not in lead_selection_options:
         raise AuritabError(
             "E_ARG",
             "Leadselection moet none, upper_cluster, strong_upper, context_lead of collapse_cluster zijn.",
@@ -171,6 +171,7 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
             lead_window_s=args.lead_window_s,
             onset_assist=bool(args.onset_assist),
             onset_assist_threshold=args.onset_assist_threshold,
+            onset_assist_selection=args.onset_assist_selection,
             dedupe_tolerance_s=args.dedupe_tolerance_s,
             chord_tolerance_s=args.chord_tolerance_s,
             diagnostics=args.diagnostics,
@@ -2020,11 +2021,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t.add_argument(
         "--lead-selection",
-        choices=["none", "upper_cluster", "strong_upper", "context_lead", "collapse_cluster"],
+        choices=[
+            "none",
+            "upper_cluster",
+            "strong_upper",
+            "context_lead",
+            "collapse_cluster",
+        ],
         default="none",
         help=(
-            "Diagnostic lead selector. upper_cluster keeps the strongest upper "
-            "candidate per short onset cluster."
+            "Diagnostic lead selector. Every mode is a heuristic: upper_cluster keeps the highest "
+            "pitch per onset cluster; stronger/context variants prefer upper-register or "
+            "pitch-continuous candidates; collapse_cluster keeps one melody-priority candidate "
+            "(strongest upper-register note, otherwise strongest bass note) per short onset cluster."
         ),
     )
     t.add_argument("--lead-window-s", type=float, default=0.035, help="Venster voor --lead-selection")
@@ -2038,6 +2047,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=0.55,
         help="Minimale onset-activatie voor --onset-assist (0-1)",
+    )
+    t.add_argument(
+        "--onset-assist-selection",
+        choices=["highest_note_activation", "highest_onset"],
+        default="highest_note_activation",
+        help="Kieswijze wanneer meerdere pitches in dezelfde onset-cluster vallen.",
     )
     t.add_argument("--dedupe-tolerance-s", type=float, default=0.03)
     t.add_argument("--chord-tolerance-s", type=float, default=0.04)
