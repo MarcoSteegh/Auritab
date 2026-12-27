@@ -7,11 +7,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from auritab.evaluation.cache import verify_model_output_cache
 from auritab.evaluation.metrics import NoteEvent, evaluate_notes
 from auritab.pipeline import TranscribeOptions, transcribe
 from auritab.reference.evaluation import evaluate_reference_part
-from auritab.reference.models import ReferenceScore
-from auritab.util.tuning import parse_tuning
+from auritab.reference.models import ReferencePart, ReferenceScore
+from auritab.util.tuning import Tuning, parse_tuning
 
 
 def ablation_matrix() -> list[dict[str, Any]]:
@@ -111,7 +112,16 @@ def _passage_metrics(
     }
 
 
-def _tuning_from_reference(reference: ReferenceScore):
+def _single_reference_part(reference: ReferenceScore) -> ReferencePart:
+    if len(reference.parts) != 1:
+        raise ValueError(
+            "Ablation sequence evaluation requires a reference with exactly one part; "
+            f"got {len(reference.parts)} parts."
+        )
+    return reference.parts[0]
+
+
+def _tuning_from_reference(reference: ReferenceScore) -> Tuning:
     # Validate loudly: silently falling back to standard tuning can hide a
     # broken reference and produce misleading metrics.
     return parse_tuning(",".join(reference.tuning))
@@ -143,19 +153,46 @@ def run_ablation(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     reference = _reference_from_json(reference_json)
-    timed_reference = _timed_notes(reference)
+    reference_part = _single_reference_part(reference)
+    tuning = _tuning_from_reference(reference)
+    total_reference_events = sum(len(part.events) for part in reference.parts)
+    timed_reference_events = sum(
+        1 for part in reference.parts for event in part.events if event.onset_s is not None
+    )
+    # Timing metrics are only valid when every reference event has an onset;
+    # a partially timed reference would silently evaluate a subset.
+    timed_reference_available = (
+        total_reference_events > 0 and timed_reference_events == total_reference_events
+    )
+    timed_reference = _timed_notes(reference) if timed_reference_available else []
     digest = hashlib.sha256(audio_path.read_bytes()).hexdigest()
+    resolved_cache_path = Path(cache_path).resolve() if cache_path is not None else None
+    cache_check: dict[str, Any] = {
+        "verified": False,
+        "message": "disabled",
+        "cache_path": None,
+        "cache_sha256": None,
+    }
+    if resolved_cache_path is not None:
+        cache_check = verify_model_output_cache(
+            audio_path,
+            TranscribeOptions(tuning=tuning, bpm=bpm),
+            resolved_cache_path,
+            output_dir / "cache_check",
+        )
+    cache_verified = bool(cache_check["verified"])
+    cache_message = str(cache_check["message"])
     results: list[dict[str, Any]] = []
     for run in ablation_matrix():
         run_dir = output_dir / run["id"]
         options = TranscribeOptions(
-            tuning=_tuning_from_reference(reference),
+            tuning=tuning,
             bpm=bpm,
             profile=run["profile"],
             onset_assist=run["onset_assist"],
             lead_selection=run["lead_selection"],
             diagnostics=True,
-            model_output_cache_path=cache_path if cache_path is not None else None,
+            model_output_cache_path=resolved_cache_path if cache_verified else None,
             workdir=run_dir / "work",
         )
         result = transcribe(audio_path, options)
@@ -166,13 +203,24 @@ def run_ablation(
             (result.diagnostics_dir / "assigned_notes.json").read_text(encoding="utf-8")
         )
         passage_rows = _in_passage(cleaned_rows, passage_start_s, passage_end_s)
-        sequence = evaluate_reference_part(reference.parts[0], passage_rows)
-        passage = _passage_metrics(
-            timed_reference,
-            _prediction_events(passage_rows),
-            start_s=passage_start_s,
-            end_s=passage_end_s,
-        )
+        sequence = evaluate_reference_part(reference_part, passage_rows)
+        if timed_reference_available:
+            passage = _passage_metrics(
+                timed_reference,
+                _prediction_events(passage_rows),
+                start_s=passage_start_s,
+                end_s=passage_end_s,
+            )
+        else:
+            unavailable_reason = (
+                "Reference has no per-note onset_s timeline; use sequence metrics."
+                if timed_reference_events == 0
+                else (
+                    f"Reference has onset_s for only {timed_reference_events}/{total_reference_events} "
+                    "events; timing metrics require complete coverage."
+                )
+            )
+            passage = {"available": False, "reason": unavailable_reason}
         results.append(
             {
                 **run,
@@ -198,9 +246,15 @@ def run_ablation(
         "audio_sha256": digest,
         "reference": str(reference_json.resolve()),
         "bpm": bpm,
-        "model_output_cache": str(cache_path.resolve()) if cache_path is not None else None,
+        "model_output_cache_requested": str(resolved_cache_path) if resolved_cache_path else None,
+        "model_output_cache": cache_check["cache_path"],
+        "model_output_cache_sha256": cache_check["cache_sha256"],
+        "cache_verified": cache_verified,
+        "cache_message": cache_message,
         "passage_bounds_s": [passage_start_s, passage_end_s],
-        "timed_reference_available": bool(timed_reference),
+        "timed_reference_available": timed_reference_available,
+        "reference_event_count": total_reference_events,
+        "timed_reference_event_count": timed_reference_events,
         "runs": results,
     }
     (output_dir / "ablation.json").write_text(

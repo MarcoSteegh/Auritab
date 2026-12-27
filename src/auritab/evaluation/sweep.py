@@ -8,9 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from auritab.evaluation.cache import verify_model_output_cache
 from auritab.evaluation.metrics import evaluate_notes, load_predictions, load_reference_csv
 from auritab.pipeline import TranscribeOptions, transcribe
-from auritab.stages.transcribe import transcribe_notes
 
 SWEEP_VALUES: dict[str, tuple[Any, ...]] = {
     "minimum_note_length_ms": (20, 35, 50, 80, 127.7),
@@ -40,44 +40,16 @@ def run_sweep(
     cache_path = root / f"{digest}.npz"
     baseline_options = replace(options, diagnostics=True, save_model_output=False, workdir=root / "baseline")
     assert baseline_options.workdir is not None
-    cache_verified = False
-    cache_message = "disabled by request"
+    cache_check: dict[str, Any] = {
+        "verified": False,
+        "message": "disabled by request",
+        "cache_path": None,
+        "cache_sha256": None,
+    }
     if cache_model_output:
-        from auritab.stages.ingest import ingest
-
-        baseline_workdir = root / "baseline"
-        baseline_workdir.mkdir(parents=True, exist_ok=True)
-        baseline_ingest = ingest(
-            audio_path,
-            baseline_workdir,
-            sample_rate=baseline_options.sample_rate,
-            max_duration_s=baseline_options.max_duration_s,
-        )
-        time_offset = baseline_ingest.trimmed_start_s - baseline_ingest.edge_padding_s
-        direct = transcribe_notes(
-            baseline_ingest.wav_path,
-            baseline_options.onset_threshold,
-            baseline_options.frame_threshold,
-            baseline_options.minimum_note_length_ms,
-            source_time_offset_s=time_offset,
-            model_output_cache_path=cache_path,
-            cache_allowed=False,
-        )
-        cached = transcribe_notes(
-            baseline_ingest.wav_path,
-            baseline_options.onset_threshold,
-            baseline_options.frame_threshold,
-            baseline_options.minimum_note_length_ms,
-            source_time_offset_s=time_offset,
-            model_output_cache_path=cache_path,
-            cache_allowed=True,
-        )
-        direct_signature = [(n.onset_s, n.offset_s, n.midi, n.amplitude, n.bend_cents) for n in direct]
-        cached_signature = [(n.onset_s, n.offset_s, n.midi, n.amplitude, n.bend_cents) for n in cached]
-        cache_verified = direct_signature == cached_signature
-        cache_message = (
-            "decoder reproduces events exactly" if cache_verified else "mismatch; cache is not used"
-        )
+        cache_check = verify_model_output_cache(audio_path, baseline_options, cache_path, root / "baseline")
+    cache_verified = bool(cache_check["verified"])
+    cache_message = str(cache_check["message"])
     results = []
     diagnostics = {}
     for parameter, values in SWEEP_VALUES.items():
@@ -124,6 +96,7 @@ def run_sweep(
         "cache_verified": cache_verified,
         "cache_message": cache_message,
         "cache_path": str(cache_path) if cache_verified else None,
+        "cache_sha256": cache_check["cache_sha256"],
         "design": "one-factor-at-a-time plus controlled duration interaction",
         "diagnostics_directories": diagnostics,
         "results": results,

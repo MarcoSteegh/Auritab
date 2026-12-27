@@ -33,13 +33,15 @@ tijd zijn niet beschikbaar.
 
 Interpretatie:
 
-- `gypsy_jazz` (A1) verbetert binnen de passage de recall licht ten opzichte van default
-  (A0): 13/16 vs 11/16, ten koste van meer extra kandidaten.
-- Onset-assist (A2) geeft binnen de passage **geen extra recall** ten opzichte van A1
-  (13/16), maar voegt wel veel extra kandidaten toe (21 i.p.v. 13) en verhoogt de
+- `gypsy_jazz` (A1) verbetert binnen de passage het aantal exact gematchte referentienoten
+  licht ten opzichte van default (A0): 13/16 vs 11/16 (candidate coverage 0,812 vs 0,750),
+  ten koste van meer extra kandidaten.
+- Onset-assist (A2) geeft binnen de passage **geen extra exacte matches** ten opzichte van A1
+  (13/16, coverage 0,812), maar voegt wel veel extra kandidaten toe (21 i.p.v. 13) en verhoogt de
   edit distance (21 i.p.v. 13).
-- `collapse_cluster` (A3) verlaagt het aantal events, maar de recall valt terug naar 11/16.
-- `upper_cluster` (A4) presteert duidelijk slechter binnen de passage (7/16, coverage 0.50).
+- `collapse_cluster` (A3) verlaagt het aantal events, maar het aantal exacte matches valt
+  terug naar 11/16 (coverage 0,750).
+- `upper_cluster` (A4) presteert duidelijk slechter binnen de passage (7/16, coverage 0,500).
 - De referentie ontbreekt nog per-noot timing; een echte precision/recall op onset-tijd kan
   pas worden gemeten na het aanvullen van de referentie.
 
