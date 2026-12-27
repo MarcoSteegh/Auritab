@@ -97,7 +97,7 @@ Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
 die in je browser. De UI gebruikt alleen de Python-standaardbibliotheek en start transcripties als
 subproces via het bestaande `auritab transcribe --progress ndjson`-contract.
 
-Wat de werkbank nu doet (UI-1):
+Wat de werkbank nu doet (UI-1 en UI-2):
 
 - een audiobestand kiezen (max. 300 MB; wav, mp3, flac, m4a, ogg, opus, aiff, aif, mp4, webm, mkv,
   mov, wma) met opties voor stemming, capo, tempo (`auto` of BPM), maatsoort, profiel (`default` of
@@ -106,14 +106,22 @@ Wat de werkbank nu doet (UI-1):
 - voortgang per stage volgen en een wachtende of lopende taak annuleren;
 - het resultaat bekijken (noten, events, maten, tempo, waarschuwingen), de read-only tabpreview openen
   en JSON, MusicXML en MIDI downloaden;
-- de omgevingscontrole (`auritab doctor`) bekijken.
+- de omgevingscontrole (`auritab doctor`) bekijken;
+- voor een taak met diagnostics een **diagnose**-paneel: per-stage noten/counts, afgewezen noten,
+  het gebeurtenislog per stage en audio-/parameterinfo (alleen-lezen);
+- een transcriptie tegen een referentie-CSV evalueren: kies een stage (`raw_notes`, `cleaned_notes`,
+  `quantized_notes`, `assigned_notes`), upload een CSV met `onset_s` en `midi_pitch` (optioneel
+  `offset_s`, `string`, `fret`) en kies de onset-toleranties in ms (standaard 10, 25, 50). De
+  evaluatie hergebruikt de bestaande timing/pitch-metrics. Dit vereist de extra `evaluation`
+  (`scipy`; `mir_eval` is optioneel).
 
 Bewust **geen editor**: score-editing gebeurt in OxiTab (of via de CLI). De server luistert alleen op
 `127.0.0.1`, controleert de `Host`-header en vereist een sessietoken dat bij het laden van de pagina
 wordt meegegeven. Elke taak krijgt een eigen map onder `--runs-dir` (standaard
 `%USERPROFILE%\.auritab\ui-runs`, met invoer, uitvoer, werkmap en `stderr.log`); die mappen worden
-niet automatisch opgeruimd. Nog niet in de UI: diagnostics-viewer, evaluatie- en sweep-rapporten en
-de OxiGuitar-integratie (latere stappen).
+niet automatisch opgeruimd. Nog niet in de UI: sweep-rapporten en de OxiGuitar-integratie (UI-3
+en latere stappen). Evaluatie zonder scipy geeft in de UI een melding dat de extra `evaluation`
+ontbreekt.
 
 ## Wat Auritab (nog) niet doet
 
@@ -159,7 +167,7 @@ src/auritab/        Python-package en CLI
   stages/           ingest, transcribe (Basic Pitch), clean, rhythm, fret (Viterbi)
   model/            score-dataclasses, validatie, JSON Schema
   export/           MusicXML en MIDI
-  ui/               lokale webwerkbank: server, jobrunner, static (HTML/CSS/JS), read-only preview
+  ui/               lokale webwerkbank: server, jobrunner, diagnostics, static (HTML/CSS/JS), read-only preview
 tests/              unit- en integratietests + synth-fixtures (incl. UI-server-tests)
 scripts/check.ps1   lint + format-controle + tests in één keer
 ```

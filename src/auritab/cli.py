@@ -887,7 +887,10 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     url = f"http://127.0.0.1:{server.server_port}/"
     print(f"Auritab UI: {url}", flush=True)
     print(f"Uitvoermap: {runs_dir}", flush=True)
-    print("Lokale werkbank op 127.0.0.1 (alleen transcriptie en preview; geen editor).", flush=True)
+    print(
+        "Lokale werkbank op 127.0.0.1 (transcriptie, preview en diagnose; geen editor).",
+        flush=True,
+    )
     print("Druk op Ctrl+C om te stoppen.", flush=True)
     if not args.no_open:
         threading.Timer(0.1, lambda: webbrowser.open(url)).start()

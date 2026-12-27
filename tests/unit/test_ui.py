@@ -112,6 +112,138 @@ midi_path = out_dir / f"{stem}.mid"
 json_path.write_text(json.dumps(score), encoding="utf-8")
 xml_path.write_text("<score-partwise/>", encoding="utf-8")
 midi_path.write_bytes(b"MThd\x00\x00\x00\x06\x00\x01\x00\x01\x01\xe0")
+diag = workdir / "diagnostics"
+diag.mkdir(parents=True, exist_ok=True)
+
+
+def _diag_event(candidate_id, onset_s, offset_s, midi_pitch):
+    return {
+        "candidate_id": candidate_id,
+        "processed_onset_s": onset_s,
+        "processed_offset_s": offset_s,
+        "source_onset_s": onset_s,
+        "source_offset_s": offset_s,
+        "midi_pitch": midi_pitch,
+        "model_amplitude": 0.5,
+        "pitch_bend_cents": [0.0],
+        "detection_source": "basic_pitch",
+        "processing_stage": "detector",
+        "parent_candidate_ids": [],
+        "raw_onset_s": None,
+        "raw_offset_s": None,
+        "model_frame_onset_s": onset_s,
+        "model_frame_offset_s": offset_s,
+        "string": None,
+        "fret": None,
+    }
+
+
+diag_events = [
+    _diag_event("bp-0001", 0.0, 0.5, 64),
+    _diag_event("bp-0002", 0.5, 1.0, 60),
+    _diag_event("bp-0003", 1.0, 1.5, 55),
+]
+(diag / "raw_notes.json").write_text(json.dumps(diag_events), encoding="utf-8")
+(diag / "cleaned_notes.json").write_text(json.dumps(diag_events), encoding="utf-8")
+(diag / "quantized_notes.json").write_text(
+    json.dumps(
+        [
+            {
+                "onset_ticks": 0,
+                "duration_ticks": 5,
+                "onset_s": 0.0,
+                "candidate_ids": ["bp-0001"],
+                "events": [diag_events[0]],
+            }
+        ]
+    ),
+    encoding="utf-8",
+)
+(diag / "assigned_notes.json").write_text(
+    json.dumps(
+        [
+            {
+                "onset_ticks": 0,
+                "duration_ticks": 5,
+                "midi_pitch": 64,
+                "string": None,
+                "fret": None,
+                "candidate_id": "bp-0001",
+                "source_onset_s": 0.0,
+                "source_offset_s": 0.5,
+            }
+        ]
+    ),
+    encoding="utf-8",
+)
+(diag / "run_metadata.json").write_text(
+    json.dumps(
+        {
+            "schema": "auritab.diagnostics/1",
+            "tempo_bpm": 120.0,
+            "tempo_estimated": False,
+            "parameters": {"tuning": "E2,A2,D3,G3,B3,E4", "profile": "default"},
+        }
+    ),
+    encoding="utf-8",
+)
+(diag / "audio_metadata.json").write_text(
+    json.dumps(
+        {
+            "decoded_sample_rate_hz": 22050,
+            "decoded_channels": 1,
+            "decoded_duration_s": 1.5,
+        }
+    ),
+    encoding="utf-8",
+)
+(diag / "stage_summary.json").write_text(
+    json.dumps(
+        {
+            "candidate_counts": {
+                "raw": 3,
+                "cleaned": 3,
+                "clustered": 1,
+                "quantized_groups": 1,
+                "assigned_notes": 1,
+            },
+            "rejection_counts": {"outside_fretboard": 1},
+        }
+    ),
+    encoding="utf-8",
+)
+with (diag / "event_history.jsonl").open("w", encoding="utf-8") as stream:
+    stream.write(
+        json.dumps(
+            {
+                "stage_name": "detector",
+                "input_candidate_ids": [],
+                "output_candidate_ids": ["bp-0001"],
+                "action": "KEEP",
+                "reason": None,
+                "parameters": {"detection_source": "basic_pitch"},
+            }
+        )
+        + "\n"
+    )
+    stream.write(
+        json.dumps(
+            {
+                "stage_name": "fret",
+                "input_candidate_ids": ["bp-x"],
+                "output_candidate_ids": [],
+                "action": "UNPLAYABLE",
+                "reason": "outside_fretboard",
+                "parameters": {},
+            }
+        )
+        + "\n"
+    )
+(diag / "rejected_notes.csv").write_text(
+    "candidate_id,stage_name,reason,midi_pitch,source_onset_s,source_offset_s\n"
+    "bp-x,fret,outside_fretboard,99,2.0,2.5\n",
+    encoding="utf-8",
+)
 emit({"type": "progress", "stage": "done", "pct": 1.0, "message": "Klaar"})
 emit(
     {
@@ -573,10 +705,14 @@ def test_ui_server_readonly_index_status_and_access_control(tmp_path, monkeypatc
         assert payload["capabilities"]["transcribe"] is True
         assert payload["capabilities"]["preview"] is True
         assert payload["capabilities"]["doctor"] is True
+        assert payload["capabilities"]["diagnostics"] is True
+        assert isinstance(payload["capabilities"]["eval"], bool)
+        assert set(payload["capabilities"]["eval_missing_dependencies"]) <= {"scipy"}
         assert isinstance(payload["capabilities"]["separation"], bool)
         assert isinstance(payload["capabilities"]["separation_missing_dependencies"], list)
         assert set(payload["capabilities"]["separation_missing_dependencies"]) <= {"torch", "demucs"}
         assert payload["max_upload_bytes"] == 1024 * 1024
+        assert payload["max_eval_upload_bytes"] == 5 * 1024 * 1024
         assert ".wav" in payload["allowed_extensions"]
         assert ".mp3" in payload["allowed_extensions"]
 
@@ -851,6 +987,153 @@ def test_ui_server_cancel_running_job_over_http(tmp_path):
         status, _headers, payload = _request_json(port, "DELETE", f"/api/jobs/{job_id}", token=token)
         assert status == 409
         status, _headers, payload = _request_json(port, "GET", f"/api/jobs/{job_id}/preview", token=token)
+        assert status == 409
+
+
+REFERENCE_CSV = b"onset_s,offset_s,midi_pitch\n0.0,0.5,64\n0.5,1.0,60\n1.0,1.5,55\n"
+
+
+def test_ui_job_diagnostics_endpoint(tmp_path):
+    with _running_server(tmp_path) as server:
+        port = server.server_port
+        token = server.token
+        status, job = _submit_job(server, token, filename="solo.mp3", body=b"RIFF-fake-audio-bytes")
+        assert status == 202
+        job_id = job["id"]
+        done = _poll_done(server, token, job_id)
+        assert done["status"] == "completed"
+        assert done["result"]["has_diagnostics"] is True
+
+        status, _headers, payload = _request_json(port, "GET", f"/api/jobs/{job_id}/diagnostics", token=token)
+        assert status == 200
+        assert payload["run_metadata"]["schema"] == "auritab.diagnostics/1"
+        assert payload["stage_summary"]["candidate_counts"]["raw"] == 3
+        assert payload["rejected_notes"]["total"] == 1
+        assert payload["rejected_notes"]["rows"][0]["candidate_id"] == "bp-x"
+        assert payload["history"]["total"] == 2
+        assert payload["available_stages"] == [
+            "raw_notes",
+            "cleaned_notes",
+            "quantized_notes",
+            "assigned_notes",
+        ]
+        assert any(item["name"] == "rejected_notes.csv" for item in payload["artifacts"])
+
+        status, _headers, payload = _request_json(port, "GET", f"/api/jobs/{job_id}/diagnostics")
+        assert status == 403
+
+        status, _headers, payload = _request_json(
+            port, "GET", "/api/jobs/000000000000/diagnostics", token=token
+        )
+        assert status == 404
+
+
+def test_ui_job_eval_endpoint(tmp_path):
+    pytest.importorskip("auritab.evaluation.metrics")
+    with _running_server(tmp_path) as server:
+        port = server.server_port
+        token = server.token
+        status, job = _submit_job(server, token, filename="solo.mp3", body=b"RIFF-fake-audio-bytes")
+        assert status == 202
+        job_id = job["id"]
+        done = _poll_done(server, token, job_id)
+        assert done["status"] == "completed"
+
+        query = urlencode(
+            {"stage": "assigned_notes", "onset_tolerance_ms": "10", "filename": "reference.csv"}
+        )
+        status, _headers, payload = _request_json(
+            port, "POST", f"/api/jobs/{job_id}/eval?{query}", token=token, body=REFERENCE_CSV
+        )
+        assert status == 200
+        assert payload["stage"] == "assigned_notes"
+        assert payload["reference_filename"] == "reference.csv"
+        assert payload["tolerances_ms"] == [10.0]
+        report = payload["report"]
+        assert report["reference_note_count"] == 3
+        assert report["predicted_note_count"] == 1
+        section = report["metrics_by_onset_tolerance_ms"]["10.0"]
+        assert section["onset_only"]["true_positives"] == 1
+        assert section["onset_only"]["false_negatives"] == 2
+        assert section["onset_plus_pitch"]["true_positives"] == 1
+
+        bad_queries = [
+            urlencode({"stage": "unknown", "filename": "reference.csv"}),
+            urlencode({"stage": "assigned_notes", "filename": "reference.txt"}),
+            urlencode({"stage": "assigned_notes", "filename": "reference.csv", "onset_tolerance_ms": "abc"}),
+            urlencode({"stage": "assigned_notes", "filename": "reference.csv", "onset_tolerance_ms": "600"}),
+        ]
+        for query in bad_queries:
+            status, _headers, payload = _request_json(
+                port, "POST", f"/api/jobs/{job_id}/eval?{query}", token=token, body=REFERENCE_CSV
+            )
+            assert status == 400, query
+            assert "error" in payload
+
+        status, _headers, payload = _request_json(
+            port,
+            "POST",
+            f"/api/jobs/{job_id}/eval?{urlencode({'stage': 'assigned_notes', 'filename': 'reference.csv'})}",
+            token=token,
+            body=b"a,b\n1,2\n",
+        )
+        assert status == 400
+        assert "Referentie-CSV" in payload["error"]
+
+        status, _headers, payload = _request_json(
+            port,
+            "POST",
+            f"/api/jobs/{job_id}/eval?{urlencode({'stage': 'assigned_notes', 'filename': 'reference.csv'})}",
+            token=token,
+            body=b"onset_s,offset_s,midi_pitch\n",
+        )
+        assert status == 400
+        assert "geen noten" in payload["error"]
+
+        # Geen Content-Length zonder body: raw socket verzoek.
+        eval_target = f"/api/jobs/{job_id}/eval?" + urlencode(
+            {"stage": "assigned_notes", "filename": "reference.csv"}
+        )
+        request = (
+            f"POST {eval_target} HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"X-Auritab-Token: {token}\r\n"
+            "Connection: close\r\n"
+            "\r\n"
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(request.encode("ascii"))
+            raw_response = b""
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                raw_response += chunk
+        assert b" 411 " in raw_response
+        assert b"Content-Length" in raw_response
+
+
+def test_ui_eval_endpoint_requires_completed_job(tmp_path):
+    with _running_server(tmp_path, "sleep") as server:
+        port = server.server_port
+        token = server.token
+        status, job = _submit_job(server, token, filename="lang.wav", body=b"abc")
+        assert status == 202
+        job_id = job["id"]
+
+        def is_running() -> bool:
+            job_state = server.manager.get_job(job_id)
+            return job_state is not None and job_state.status == "running"
+
+        _wait_until(is_running)
+        status, _headers, _payload = _request_json(
+            port, "GET", f"/api/jobs/{job_id}/diagnostics", token=token
+        )
+        assert status == 409
+        query = urlencode({"stage": "assigned_notes", "filename": "reference.csv"})
+        status, _headers, _payload = _request_json(
+            port, "POST", f"/api/jobs/{job_id}/eval?{query}", token=token, body=REFERENCE_CSV
+        )
         assert status == 409
 
 

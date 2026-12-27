@@ -147,6 +147,70 @@
           <div class="preview-wrap" id="previewWrap" hidden>
             <iframe id="previewFrame" title="Alleen-lezen tabpreview" loading="lazy"></iframe>
           </div>
+
+          <div id="diagnosticsArea" hidden>
+            <div class="result-actions diag-toggle-row">
+              <h3>Diagnose</h3>
+              <button type="button" class="secondary" id="toggleDiagnosticsBtn" aria-expanded="false">Diagnose tonen</button>
+            </div>
+            <div class="diag-panel" id="diagnosticsPanel" hidden>
+              <p class="muted small">
+                Samenvatting van de per-stage diagnostics van deze taak (alleen-lezen) en evaluatie van een
+                stage tegen een referentie-CSV.
+              </p>
+              <p class="muted small" id="diagnosticsStatus"></p>
+              <div class="alert alert-error" id="diagnosticsError" hidden></div>
+              <div id="diagnosticsContent" hidden>
+                <div class="alert alert-warn" id="diagWarnings" hidden></div>
+                <h4>Stappen</h4>
+                <div class="result-stats" id="diagStats"></div>
+                <h4>Audio en parameters</h4>
+                <div class="table-scroll">
+                  <table class="data-table" id="diagParams"></table>
+                </div>
+                <h4>Afgewezen noten</h4>
+                <div id="diagRejections"></div>
+                <h4>Gebeurtenissen per stage</h4>
+                <div class="table-scroll">
+                  <table class="data-table" id="diagHistorySummary"></table>
+                </div>
+                <h4>Gebeurtenislog</h4>
+                <p class="muted small" id="diagHistoryNote"></p>
+                <div class="table-scroll table-tall">
+                  <table class="data-table" id="diagHistoryTable"></table>
+                </div>
+                <h4>Evaluatie tegen referentie</h4>
+                <p class="muted small">
+                  Upload een referentie-CSV met de kolommen <code>onset_s</code> en <code>midi_pitch</code>
+                  (optioneel <code>offset_s</code>, <code>string</code>, <code>fret</code>). Auritab vergelijkt de
+                  voorspelling van de gekozen stage met deze referentie. De uitkomst geldt alleen voor deze
+                  referentie en deze audio; het is geen algemene kwaliteitsclaim.
+                </p>
+                <form id="evalForm" class="eval-form" novalidate>
+                  <div class="eval-row">
+                    <input type="file" id="evalReference" accept=".csv,text/csv" hidden>
+                    <button type="button" class="secondary" id="evalChoose">Kies referentie-CSV</button>
+                    <span class="muted small" id="evalFileName">Geen bestand gekozen</span>
+                  </div>
+                  <div class="form-grid eval-grid">
+                    <label class="field">
+                      <span>Stage</span>
+                      <select id="evalStage"></select>
+                    </label>
+                    <label class="field">
+                      <span>Toleranties (ms)</span>
+                      <input id="evalTolerances" value="10, 25, 50" inputmode="decimal" autocomplete="off">
+                    </label>
+                  </div>
+                  <div class="actions">
+                    <button type="submit" class="primary" id="evalSubmitBtn">Evalueer</button>
+                    <span class="form-error" id="evalError" role="alert"></span>
+                  </div>
+                </form>
+                <div id="evalResult" hidden></div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
     </div>

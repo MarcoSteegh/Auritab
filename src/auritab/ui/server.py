@@ -6,6 +6,7 @@ bewust geen editor-endpoints; bewerken gebeurt in OxiTab of via de CLI.
 
 from __future__ import annotations
 
+import contextlib
 import html
 import importlib.util
 import json
@@ -22,6 +23,16 @@ from auritab import __version__
 from auritab.doctor import run_doctor
 from auritab.errors import AuritabError
 from auritab.model.score import Score, validate_score
+from auritab.ui.diagnostics import (
+    EVAL_STAGES,
+    MAX_REFERENCE_BYTES,
+    EvaluationUnavailable,
+    diagnostics_dir,
+    diagnostics_summary,
+    parse_onset_tolerances,
+    run_stage_evaluation,
+    validate_reference_filename,
+)
 from auritab.ui.jobs import (
     ALLOWED_AUDIO_EXTENSIONS,
     CommandBuilder,
@@ -42,6 +53,8 @@ _STATIC_FILES = {
 _JOB_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})$")
 _JOB_PREVIEW_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})/preview$")
 _JOB_DOWNLOAD_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})/download/(json|musicxml|midi)$")
+_JOB_DIAGNOSTICS_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})/diagnostics$")
+_JOB_EVAL_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})/eval$")
 _FORMATS = {"json", "musicxml", "midi"}
 _TIME_ROUTE = re.compile(r"^(\d+)/(\d+)$")
 _VALID_DENOMINATORS = (1, 2, 4, 8, 16, 32)
@@ -60,6 +73,13 @@ def _module_available(name: str) -> bool:
 
 def _separation_missing() -> list[str]:
     return [name for name in ("torch", "demucs") if not _module_available(name)]
+
+
+def _eval_missing() -> list[str]:
+    # mir_eval is optioneel (de metrics slaan die sectie over); scipy is nodig voor de matcher.
+    if not _module_available("scipy"):
+        return ["scipy"]
+    return []
 
 
 def _query_value(query: dict[str, list[str]], name: str, default: str) -> str:
@@ -291,6 +311,7 @@ class UiHandler(BaseHTTPRequestHandler):
 
         if path == "/api/status":
             missing = _separation_missing()
+            eval_missing = _eval_missing()
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -301,10 +322,14 @@ class UiHandler(BaseHTTPRequestHandler):
                         "transcribe": True,
                         "preview": True,
                         "doctor": True,
+                        "diagnostics": True,
+                        "eval": not eval_missing,
+                        "eval_missing_dependencies": eval_missing,
                         "separation": not missing,
                         "separation_missing_dependencies": missing,
                     },
                     "max_upload_bytes": server.max_upload_bytes,
+                    "max_eval_upload_bytes": MAX_REFERENCE_BYTES,
                     "allowed_extensions": sorted(ALLOWED_AUDIO_EXTENSIONS),
                 },
             )
@@ -343,6 +368,27 @@ class UiHandler(BaseHTTPRequestHandler):
                 self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
                 return
             self._send_json(HTTPStatus.OK, public_job(job))
+            return
+
+        match = _JOB_DIAGNOSTICS_ROUTE.match(path)
+        if match:
+            job = server.manager.get_job(match.group(1))
+            if job is None:
+                self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+                return
+            if job.status != "completed":
+                self._error(HTTPStatus.CONFLICT, "Deze taak is nog niet klaar.")
+                return
+            diag_root = diagnostics_dir(job.workdir)
+            if not diag_root.is_dir():
+                self._error(HTTPStatus.NOT_FOUND, "Geen diagnostics voor deze taak.")
+                return
+            try:
+                summary = diagnostics_summary(diag_root)
+            except Exception:
+                self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Diagnostics konden niet gelezen worden.")
+                return
+            self._send_json(HTTPStatus.OK, summary)
             return
 
         match = _JOB_PREVIEW_ROUTE.match(path)
@@ -407,10 +453,14 @@ class UiHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query, keep_blank_values=True)
         if not self._check_access(query, require_token=True):
             return
-        if path != "/api/transcribe":
-            self._error(HTTPStatus.NOT_FOUND, "Niet gevonden.")
+        if path == "/api/transcribe":
+            self._handle_transcribe(query)
             return
-        self._handle_transcribe(query)
+        match = _JOB_EVAL_ROUTE.match(path)
+        if match:
+            self._handle_eval(match.group(1), query)
+            return
+        self._error(HTTPStatus.NOT_FOUND, "Niet gevonden.")
 
     def _handle_transcribe(self, query: dict[str, list[str]]) -> None:
         server = self._ui()
@@ -458,6 +508,115 @@ class UiHandler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon de transcriptie niet starten.")
             return
         self._send_json(HTTPStatus.ACCEPTED, public_job(job))
+
+    def _handle_eval(self, job_id: str, query: dict[str, list[str]]) -> None:
+        server = self._ui()
+        # Eenmalige upload: sluit de verbinding zodat een vroege afwijzing (zonder de
+        # body te lezen) een eventuele keep-alive-verbinding niet uit sync brengt.
+        self.close_connection = True
+        job = server.manager.get_job(job_id)
+        if job is None:
+            self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+            return
+        if job.status != "completed":
+            self._error(HTTPStatus.CONFLICT, "Deze taak is nog niet klaar.")
+            return
+        diag_root = diagnostics_dir(job.workdir)
+        if not diag_root.is_dir():
+            self._error(HTTPStatus.NOT_FOUND, "Geen diagnostics voor deze taak.")
+            return
+        stage = _query_value(query, "stage", "assigned_notes").strip() or "assigned_notes"
+        if stage not in EVAL_STAGES:
+            self._error(
+                HTTPStatus.BAD_REQUEST,
+                f"Onbekende stage {stage!r}; kies uit: {', '.join(EVAL_STAGES)}.",
+            )
+            return
+        if not (diag_root / f"{stage}.json").is_file():
+            self._error(HTTPStatus.NOT_FOUND, f"Diagnostiekbestand voor stage {stage!r} ontbreekt.")
+            return
+        eval_missing = _eval_missing()
+        if eval_missing:
+            self._error(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "Evaluatie is niet beschikbaar: installeer de extra 'evaluation' "
+                f"(ontbreekt: {', '.join(eval_missing)}).",
+            )
+            return
+        try:
+            reference_name = validate_reference_filename(_query_value(query, "filename", ""))
+            tolerances = parse_onset_tolerances(query.get("onset_tolerance_ms"))
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            self._error(HTTPStatus.LENGTH_REQUIRED, "Content-Length ontbreekt.")
+            return
+        try:
+            length = int(length_header)
+        except ValueError:
+            self._error(HTTPStatus.BAD_REQUEST, "Ongeldige Content-Length.")
+            return
+        if length <= 0:
+            self._error(HTTPStatus.BAD_REQUEST, "Leeg bestand.")
+            return
+        if length > MAX_REFERENCE_BYTES:
+            self._error(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "Referentiebestand is groter dan de limiet (5 MB).",
+            )
+            return
+        chunks: list[bytes] = []
+        remaining = length
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    raise ValueError("Upload is onvolledig ontvangen.")
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        eval_dir = job.workdir / "eval"
+        reference_path = eval_dir / "reference.csv"
+        try:
+            eval_dir.mkdir(parents=True, exist_ok=True)
+            reference_path.write_bytes(b"".join(chunks))
+        except OSError:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon referentiebestand niet opslaan.")
+            return
+        try:
+            report = run_stage_evaluation(diag_root, stage, reference_path, tolerances)
+        except ValueError as exc:
+            reference_path.unlink(missing_ok=True)
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except EvaluationUnavailable as exc:
+            reference_path.unlink(missing_ok=True)
+            self._error(HTTPStatus.SERVICE_UNAVAILABLE, str(exc))
+            return
+        except FileNotFoundError as exc:
+            reference_path.unlink(missing_ok=True)
+            self._error(HTTPStatus.NOT_FOUND, str(exc))
+            return
+        except Exception:
+            reference_path.unlink(missing_ok=True)
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Evaluatie mislukt.")
+            return
+        with contextlib.suppress(OSError):
+            report_path = eval_dir / f"evaluation-{stage}.json"
+            report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "stage": stage,
+                "reference_filename": reference_name,
+                "tolerances_ms": [float(value) for value in tolerances],
+                "report": report,
+            },
+        )
 
     def do_DELETE(self) -> None:
         parsed = urlsplit(self.path)

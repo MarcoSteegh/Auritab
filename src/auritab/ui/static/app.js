@@ -11,10 +11,54 @@
     jobs: [],
     selectedId: null,
     previewJobId: null,
+    diagnosticsJobId: null,
+    diagnosticsData: null,
+    diagnosticsLoading: false,
+    diagnosticsError: "",
+    evalFile: null,
+    evalBusy: false,
+    evalResult: null,
     file: null,
     uploading: false,
     pollTimer: null,
   };
+
+  const STAGE_LABELS = {
+    raw_notes: "raw_notes (ruwe detecties)",
+    cleaned_notes: "cleaned_notes (na opschoning)",
+    quantized_notes: "quantized_notes (na quantisatie)",
+    assigned_notes: "assigned_notes (toegewezen noten)",
+  };
+
+  const STAGE_STAT_LABELS = {
+    raw: "Ruw",
+    cleaned: "Na opschoning",
+    clustered: "Clusters",
+    quantized_groups: "Quantized (groepen)",
+    assigned_notes: "Toegewezen",
+  };
+
+  const REJECTION_COLUMNS = [
+    "candidate_id",
+    "stage_name",
+    "reason",
+    "midi_pitch",
+    "source_onset_s",
+    "source_offset_s",
+  ];
+
+  const AUDIO_PARAM_KEYS = [
+    ["Samplerate", "decoded_sample_rate_hz"],
+    ["Kanalen", "decoded_channels"],
+    ["Frames", "decoded_frames"],
+    ["Duur (s)", "decoded_duration_s"],
+    ["Sampletype", "sample_subtype"],
+    ["Getrimd start (s)", "trimmed_start_s"],
+    ["Getrimd eind (s)", "trimmed_end_s"],
+    ["Modelduur (s)", "model_audio_duration_s"],
+  ];
+
+  const MAX_DIAG_HISTORY_ROWS = 100;
 
   const STATUS_LABELS = {
     queued: "In wachtrij",
@@ -68,6 +112,49 @@
 
   function statusLabel(status) {
     return STATUS_LABELS[status] || status;
+  }
+
+  function formatValue(value) {
+    if (value === null || value === undefined || value === "") return "–";
+    if (typeof value === "object") {
+      try {
+        return JSON.stringify(value);
+      } catch (_err) {
+        return "–";
+      }
+    }
+    return String(value);
+  }
+
+  function formatStat(value) {
+    if (value === null || value === undefined) return "–";
+    if (typeof value === "number") return Number.isFinite(value) ? value.toFixed(3) : String(value);
+    return String(value);
+  }
+
+  function renderTable(columns, rows) {
+    const table = document.createElement("table");
+    table.className = "data-table";
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const column of columns) {
+      const cell = document.createElement("th");
+      cell.textContent = column;
+      headRow.append(cell);
+    }
+    thead.append(headRow);
+    const tbody = document.createElement("tbody");
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      for (let index = 0; index < columns.length; index++) {
+        const cell = document.createElement("td");
+        cell.textContent = row[index] !== undefined ? formatValue(row[index]) : "–";
+        tr.append(cell);
+      }
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    return table;
   }
 
   function el(tag, className, text) {
@@ -221,6 +308,7 @@
         if (state.selectedId === job.id) return;
         state.selectedId = job.id;
         resetPreview();
+        resetDiagnostics();
         renderJobs();
         renderSelectedJob();
       });
@@ -234,6 +322,377 @@
     const frame = $("previewFrame");
     frame.removeAttribute("src");
     delete frame.dataset.jobId;
+  }
+
+  function resetDiagnostics() {
+    state.diagnosticsJobId = null;
+    state.diagnosticsData = null;
+    state.diagnosticsLoading = false;
+    state.diagnosticsError = "";
+    state.evalFile = null;
+    state.evalBusy = false;
+    state.evalResult = null;
+    $("diagnosticsArea").hidden = true;
+    $("diagnosticsPanel").hidden = true;
+    $("diagnosticsContent").hidden = true;
+    $("diagnosticsError").hidden = true;
+    $("diagnosticsStatus").textContent = "";
+    $("toggleDiagnosticsBtn").textContent = "Diagnose tonen";
+    $("toggleDiagnosticsBtn").setAttribute("aria-expanded", "false");
+    for (const id of ["diagStats", "diagParams", "diagRejections", "diagHistorySummary", "diagHistoryTable"]) {
+      const node = $(id);
+      if (node) node.replaceChildren();
+    }
+    $("diagHistoryNote").textContent = "";
+    $("diagWarnings").hidden = true;
+    $("diagWarnings").replaceChildren();
+    const evalResult = $("evalResult");
+    evalResult.hidden = true;
+    evalResult.replaceChildren();
+    $("evalReference").value = "";
+    $("evalFileName").textContent = "Geen bestand gekozen";
+    $("evalError").textContent = "";
+    const submitBtn = $("evalSubmitBtn");
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Evalueer";
+  }
+
+  function renderDiagnostics(job) {
+    const area = $("diagnosticsArea");
+    const eligible =
+      Boolean(job && job.status === "completed" && job.result && job.result.has_diagnostics);
+    area.hidden = !eligible;
+    if (!eligible) {
+      if (state.diagnosticsJobId) resetDiagnostics();
+      return;
+    }
+    const open = state.diagnosticsJobId === job.id;
+    const toggle = $("toggleDiagnosticsBtn");
+    toggle.textContent = open ? "Diagnose verbergen" : "Diagnose tonen";
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    const panel = $("diagnosticsPanel");
+    panel.hidden = !open;
+    if (!open) return;
+    if (state.diagnosticsData && state.diagnosticsData.jobId === job.id) return;
+    if (!state.diagnosticsLoading && !state.diagnosticsError) loadDiagnostics(job.id);
+  }
+
+  async function loadDiagnostics(jobId) {
+    state.diagnosticsLoading = true;
+    const statusBox = $("diagnosticsStatus");
+    statusBox.textContent = "Diagnose laden...";
+    $("diagnosticsContent").hidden = true;
+    const errorBox = $("diagnosticsError");
+    errorBox.hidden = true;
+    try {
+      const data = await api(`/api/jobs/${encodeURIComponent(jobId)}/diagnostics`);
+      if (state.diagnosticsJobId !== jobId) return;
+      state.diagnosticsData = { jobId, data };
+      state.diagnosticsError = "";
+      statusBox.textContent = "";
+      renderDiagnosticsData(data);
+    } catch (err) {
+      if (state.diagnosticsJobId !== jobId) return;
+      state.diagnosticsError = String((err && err.message) || err);
+      state.diagnosticsLoading = false;
+      errorBox.hidden = false;
+      errorBox.textContent = `Diagnose kon niet geladen worden: ${state.diagnosticsError}`;
+      const button = document.createElement("button");
+      button.className = "secondary";
+      button.type = "button";
+      button.textContent = "Opnieuw proberen";
+      button.addEventListener("click", () => {
+        state.diagnosticsError = "";
+        errorBox.hidden = true;
+        loadDiagnostics(jobId);
+      });
+      errorBox.append(button);
+    } finally {
+      if (state.diagnosticsJobId === jobId) state.diagnosticsLoading = false;
+    }
+  }
+
+  function renderDiagnosticsData(data) {
+    const content = $("diagnosticsContent");
+    content.hidden = false;
+
+    const warnings = data.warnings || [];
+    const warnBox = $("diagWarnings");
+    warnBox.hidden = !warnings.length;
+    warnBox.replaceChildren();
+    for (const warning of warnings) {
+      warnBox.append(el("p", "small", warning));
+    }
+
+    const stats = $("diagStats");
+    stats.replaceChildren();
+    const stageSummary = data.stage_summary || {};
+    const counts = stageSummary.candidate_counts || {};
+    for (const [key, label] of Object.entries(STAGE_STAT_LABELS)) {
+      addStat(stats, label, counts[key] !== undefined ? formatValue(counts[key]) : "–");
+    }
+    const rejectionCounts = stageSummary.rejection_counts || {};
+    let rejectedTotal = 0;
+    let rejectedRowTotal = 0;
+    for (const value of Object.values(rejectionCounts)) {
+      rejectedTotal += Number(value) || 0;
+    }
+    if (rejectedTotal > 0) addStat(stats, "Afgewezen (totaal)", formatValue(rejectedTotal));
+    if (data.rejected_notes && data.rejected_notes.total > 0) {
+      rejectedRowTotal = data.rejected_notes.total;
+      addStat(stats, "Afgewezen (rijen)", formatValue(rejectedRowTotal));
+    }
+
+    const paramRows = [];
+    const runMeta = data.run_metadata || null;
+    if (runMeta) {
+      paramRows.push(["Schema", runMeta.schema || "–"]);
+      if (runMeta.created_utc) paramRows.push(["Aangemaakt", runMeta.created_utc]);
+      if (typeof runMeta.tempo_bpm === "number") paramRows.push(["Tempo", `${runMeta.tempo_bpm} BPM`]);
+      if (runMeta.parameters && typeof runMeta.parameters === "object") {
+        for (const [key, value] of Object.entries(runMeta.parameters)) {
+          paramRows.push([key, formatValue(value)]);
+        }
+      }
+    }
+    const audioMeta = data.audio_metadata || null;
+    for (const [label, key] of AUDIO_PARAM_KEYS) {
+      if (audioMeta && audioMeta[key] !== undefined && audioMeta[key] !== null) {
+        paramRows.push([label, formatValue(audioMeta[key])]);
+      }
+    }
+    $("diagParams").replaceChildren(renderTable(["Veld", "Waarde"], paramRows));
+
+    const rejected = data.rejected_notes || { rows: [], total: 0, truncated: false };
+    const columns = REJECTION_COLUMNS.slice();
+    const colSet = new Set(columns);
+    for (const row of rejected.rows) {
+      for (const key of Object.keys(row)) {
+        if (!colSet.has(key)) {
+          columns.push(key);
+          colSet.add(key);
+        }
+      }
+    }
+    const rejectionRows = rejected.rows.map((row) =>
+      columns.map((column) => formatValue(row[column])),
+    );
+    $("diagRejections").replaceChildren(renderTable(columns, rejectionRows));
+
+    const historyCounts = (data.history && data.history.counts) || [];
+    const summaryRows = historyCounts.map((entry) => [
+      entry.stage_name || "–",
+      entry.action || "–",
+      entry.reason || "–",
+      entry.count !== undefined ? formatValue(entry.count) : "–",
+    ]);
+    $("diagHistorySummary").replaceChildren(
+      renderTable(["Stage", "Actie", "Reden", "Aantal"], summaryRows),
+    );
+
+    const history = data.history || { total: 0, entries: [], truncated: false };
+    let historyNote = "Geen gebeurtenissen.";
+    if (history.total > 0) {
+      historyNote = `${history.total} gebeurtenis${history.total === 1 ? "" : "en"} · toon eerste ${MAX_DIAG_HISTORY_ROWS}.`;
+      if (history.truncated) {
+        historyNote += " (server bewaart eerst 2000.)";
+      }
+    }
+    $("diagHistoryNote").textContent = historyNote;
+    const historyRows = (history.entries || []).slice(0, MAX_DIAG_HISTORY_ROWS).map((entry) => [
+      entry.stage_name || "–",
+      entry.action || "–",
+      entry.reason || "–",
+      (entry.input_candidate_ids || []).join(", ") || "–",
+      (entry.output_candidate_ids || []).join(", ") || "–",
+    ]);
+    $("diagHistoryTable").replaceChildren(
+      renderTable(["Stage", "Actie", "Reden", "In", "Uit"], historyRows),
+    );
+
+    const stageSelect = $("evalStage");
+    stageSelect.replaceChildren();
+    const stages = data.available_stages || [];
+    if (!stages.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "Geen stage beschikbaar";
+      stageSelect.append(option);
+    }
+    for (const stage of stages) {
+      const option = document.createElement("option");
+      option.value = stage;
+      option.textContent = STAGE_LABELS[stage] || stage;
+      stageSelect.append(option);
+    }
+    if (stages.length) {
+      stageSelect.value = stages.includes("assigned_notes") ? "assigned_notes" : stages[stages.length - 1];
+    }
+    $("evalTolerances").value = "10, 25, 50";
+  }
+
+  function renderEvalResult(result) {
+    const container = $("evalResult");
+    container.hidden = false;
+    container.replaceChildren();
+    const report = result && result.report ? result.report : null;
+    if (!report) {
+      container.append(el("p", "form-error", "Onbekende eval-resultaat."));
+      return;
+    }
+    const summary = el(
+      "p",
+      "eval-summary",
+      `Stage ${result.stage || "–"} · referentie ${formatStat(
+        report.reference_note_count,
+      )} noten · voorspelling ${formatStat(report.predicted_note_count)} noten.`,
+    );
+    container.append(summary);
+
+    const sectionRows = [];
+    const tolerances = report.metrics_by_onset_tolerance_ms || {};
+    for (const [tolerance, section] of Object.entries(tolerances)) {
+      for (const metric of ["onset_only", "onset_plus_pitch"]) {
+        const score = section[metric];
+        if (!score) continue;
+        sectionRows.push([
+          `${tolerance} ms`,
+          metric === "onset_only" ? "Alleen onset" : "Onset + pitch",
+          formatStat(score.precision),
+          formatStat(score.recall),
+          formatStat(score.f1),
+          formatStat(score.true_positives),
+          formatStat(score.false_positives),
+          formatStat(score.false_negatives),
+        ]);
+      }
+    }
+    container.append(
+      renderTable(
+        ["Tolerantie", "Metriek", "Precisie", "Recall", "F1", "TP", "FP", "FN"],
+        sectionRows,
+      ),
+    );
+
+    const detailList = el("div", "eval-notes");
+    for (const [tolerance, section] of Object.entries(tolerances)) {
+      const details = [];
+      const onset = section.matched_onset_error_s;
+      if (onset && onset.median !== null && onset.median !== undefined) {
+        details.push(`mediaan onsetfout ${(onset.median * 1000).toFixed(1)} ms`);
+      }
+      const diagnostic = report.diagnostic_onset_matching && report.diagnostic_onset_matching[tolerance];
+      if (diagnostic) {
+        details.push(`octaaf ${diagnostic.octave_errors}, semitoon ${diagnostic.semitone_errors}`);
+      }
+      if (section.offset_metrics) {
+        details.push(`offset-F1 ${formatStat(section.offset_metrics.f1)}`);
+      } else {
+        details.push("geen offset-metricen");
+      }
+      if (section.mir_eval_transcription) {
+        details.push(`mir_eval F1 ${formatStat(section.mir_eval_transcription.f1)}`);
+      }
+      if (section.additional_notes_per_minute !== null && section.additional_notes_per_minute !== undefined) {
+        details.push(`${formatStat(section.additional_notes_per_minute)} extra noten/min`);
+      }
+      if (section.missed_note_percentage !== null && section.missed_note_percentage !== undefined) {
+        details.push(`${formatStat(section.missed_note_percentage)}% gemiste noten`);
+      }
+      detailList.append(el("div", "", `${tolerance} ms: ${details.join(" · ") || "geen details"}`));
+    }
+    container.append(detailList);
+    container.append(el("p", "muted small", "Resultaten gelden alleen voor deze referentie en deze taak."));
+  }
+
+  async function submitEval(event) {
+    event.preventDefault();
+    if (state.evalBusy) return;
+    const job = currentJob();
+    if (!job || job.status !== "completed" || !job.result || !job.result.has_diagnostics) return;
+    const capabilities = (state.status && state.status.capabilities) || {};
+    if (capabilities.eval === false) {
+      $("evalError").textContent =
+        "Evaluatie is niet beschikbaar: installeer de extra 'evaluation' " +
+        `(ontbreekt: ${(capabilities.eval_missing_dependencies || []).join(", ") || "scipy"}).`;
+      return;
+    }
+    const file = state.evalFile;
+    if (!file) {
+      $("evalError").textContent = "Kies eerst een referentie-CSV.";
+      return;
+    }
+    if (!/\.csv$/i.test(file.name)) {
+      $("evalError").textContent = "Kies eerst een CSV-bestand.";
+      return;
+    }
+    const limit = state.status && state.status.max_eval_upload_bytes ? state.status.max_eval_upload_bytes : 5 * 1024 * 1024;
+    if (file.size > limit) {
+      $("evalError").textContent = `Referentiebestand is groter dan de limiet (${formatBytes(limit)}).`;
+      return;
+    }
+    const stage = $("evalStage").value;
+    if (!stage) {
+      $("evalError").textContent = "Kies een stage.";
+      return;
+    }
+    const tolerances = $("evalTolerances").value.trim() || "10, 25, 50";
+    const params = new URLSearchParams({
+      filename: file.name,
+      stage: stage,
+      onset_tolerance_ms: tolerances,
+    });
+    const button = $("evalSubmitBtn");
+    state.evalBusy = true;
+    button.disabled = true;
+    button.textContent = "Evalueren...";
+    $("evalError").textContent = "";
+    try {
+      const result = await api(`/api/jobs/${encodeURIComponent(job.id)}/eval?` + params.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "text/csv" },
+        body: file,
+      });
+      if (state.selectedId !== job.id) return;
+      state.evalResult = result;
+      renderEvalResult(result);
+      $("evalError").textContent = "";
+    } catch (err) {
+      if (state.selectedId !== job.id) return;
+      state.evalResult = null;
+      const evalResult = $("evalResult");
+      evalResult.hidden = true;
+      evalResult.replaceChildren();
+      $("evalError").textContent = err.message || String(err);
+    } finally {
+      state.evalBusy = false;
+      button.disabled = false;
+      button.textContent = "Evalueer";
+    }
+  }
+
+  function bindDiagnosticsUi() {
+    $("toggleDiagnosticsBtn").addEventListener("click", () => {
+      const job = currentJob();
+      if (!job || job.status !== "completed" || !job.result || !job.result.has_diagnostics) return;
+      if (state.diagnosticsJobId === job.id) {
+        state.diagnosticsJobId = null;
+      } else {
+        state.diagnosticsJobId = job.id;
+      }
+      renderDiagnostics(job);
+    });
+    $("evalChoose").addEventListener("click", () => {
+      $("evalReference").click();
+    });
+    $("evalReference").addEventListener("change", () => {
+      state.evalFile = $("evalReference").files && $("evalReference").files.length ? $("evalReference").files[0] : null;
+      $("evalFileName").textContent = state.evalFile
+        ? `${state.evalFile.name} (${formatBytes(state.evalFile.size)})`
+        : "Geen bestand gekozen";
+      $("evalError").textContent = "";
+    });
+    $("evalForm").addEventListener("submit", submitEval);
   }
 
   function renderProgress(job) {
@@ -354,6 +813,7 @@
         frame.dataset.jobId = job.id;
       }
     }
+    renderDiagnostics(job);
   }
 
   function renderSelectedJob() {
@@ -371,6 +831,7 @@
       $("jobResult").hidden = true;
       cancel.hidden = true;
       resetPreview();
+      resetDiagnostics();
       return;
     }
     empty.hidden = true;
@@ -392,6 +853,7 @@
       if (state.selectedId && !currentJob()) {
         state.selectedId = null;
         resetPreview();
+        resetDiagnostics();
       }
       renderJobs();
       renderSelectedJob();
@@ -488,6 +950,7 @@
       });
       state.selectedId = job.id;
       resetPreview();
+      resetDiagnostics();
       upsertJob(job);
       renderJobs();
       renderSelectedJob();
@@ -527,6 +990,7 @@
     $("transcribeForm").addEventListener("submit", submitTranscription);
     $("cancelBtn").addEventListener("click", cancelSelected);
     $("refreshDoctor").addEventListener("click", loadDoctor);
+    bindDiagnosticsUi();
     $("togglePreviewBtn").addEventListener("click", () => {
       const job = currentJob();
       if (!job || job.status !== "completed") return;
