@@ -1,14 +1,15 @@
 # Pilot 02 — ablatie op Etude_1
 
-Datum: 2026-12-26
+Datum: 2026-12-27
 
-Scope: één audiofragment (`C:\Projecten\AuritabData\Pilot\02\Etude_1.mp3`) gegenover
-de handmatige referentie `Etude_1_manual_v1.json`. Alle runs zijn uitgevoerd met dezelfde
-(model)cache en BPM 180.
+Scope: één audiofragment (`C:\Projecten\AuritabData\Pilot\02\Etude_1.mp3`) tegenover
+de handmatige referentie `Etude_1_manual_v1.json` (maten 1–2, 16 events). Alle runs zijn
+uitgevoerd met dezelfde (model)cache en BPM 180.
 
 De referentie heeft geen individuele `onset_s`-tijden (alleen globale grenzen 0–4 s).
-Daarom zijn de rapportcijfers _sequence metrics_ over de volledige referentie; de
-passage-metrics op absolute tijd zijn niet beschikbaar.
+Daarom zijn de cijfers hieronder _sequence metrics_ op de **referentiepassage** (0–4,2 s):
+de voorspellingen worden vóór evaluatie tot dat venster beperkt. Timing-metrics op absolute
+tijd zijn niet beschikbaar.
 
 ## Runmatrix
 
@@ -20,40 +21,40 @@ passage-metrics op absolute tijd zijn niet beschikbaar.
 | A3  | gypsy_jazz | aan          | collapse_cluster |
 | A4  | gypsy_jazz | aan          | upper_cluster    |
 
-## Resultaat
+## Resultaat (alleen de passage 0–4,2 s)
 
-| Run | Score-noten | Cleaned events | Exact matches | Edit distance | Candidate coverage | Extra candidates |
-| --- | ----------: | -------------: | ------------: | ------------: | -----------------: | ---------------: |
-| A0  |         281 |            233 |         13/16 |           220 |             0.8125 |              220 |
-| A1  |         336 |            297 |         13/16 |           284 |             0.8125 |              284 |
-| A2  |         423 |            396 |     **15/16** |           381 |         **0.9375** |              381 |
-| A3  |         256 |            241 |         14/16 |           227 |              0.875 |              227 |
-| A4  |         254 |            242 |         14/16 |           228 |              0.875 |              228 |
+| Run | Cleaned events in passage | Exact matches | Edit distance | Candidate coverage | Extra candidates |
+| --- | ------------------------: | ------------: | ------------: | -----------------: | ---------------: |
+| A0  |                        19 |         11/16 |             8 |              0.750 |                7 |
+| A1  |                        26 |         13/16 |            13 |              0.812 |               13 |
+| A2  |                        34 |         13/16 |            21 |              0.812 |               21 |
+| A3  |                        21 |         11/16 |            10 |              0.750 |                9 |
+| A4  |                        21 |          7/16 |            14 |              0.500 |               13 |
 
 Interpretatie:
 
-- `gypsy_jazz` zonder onset-assist (A1) geeft dezelfde recall als default (A0), maar
-  meer events: de profieldrempels alleen verbeteren niets op deze clip.
-- Onset-assist (A2) geeft de beste recall (15/16) en de laagste edit distance per
-  referentienoot, maar verdubbelt het aantal events.
-- Lead-selectie (A3/A4) halveert het aantal events, maar verliest één extra
-  referentienoot (14/16). `collapse_cluster` en `upper_cluster` ontlopen elkaar nauwelijks
-  op deze clip.
-- De referentie ontbreekt nog per-noot timing; een echte precision/recall op
-  onset-tijd kan pas worden gemeten na het aanvullen van de referentie.
+- `gypsy_jazz` (A1) verbetert binnen de passage de recall licht ten opzichte van default
+  (A0): 13/16 vs 11/16, ten koste van meer extra kandidaten.
+- Onset-assist (A2) geeft binnen de passage **geen extra recall** ten opzichte van A1
+  (13/16), maar voegt wel veel extra kandidaten toe (21 i.p.v. 13) en verhoogt de
+  edit distance (21 i.p.v. 13).
+- `collapse_cluster` (A3) verlaagt het aantal events, maar de recall valt terug naar 11/16.
+- `upper_cluster` (A4) presteert duidelijk slechter binnen de passage (7/16, coverage 0.50).
+- De referentie ontbreekt nog per-noot timing; een echte precision/recall op onset-tijd kan
+  pas worden gemeten na het aanvullen van de referentie.
 
 ## Conclusie
 
-Op deze clip is **onset-assist de enige wijziging die de recall aantoonbaar verhoogt**.
-De lead-selecties zijn een ruis-/grootte-optimalisatie, geen recall-verbetering. Om te
-bepalen of `collapse_cluster` de juiste standaard is, is minstens één clip met
-handmatige per-noot onset_times nodig (en liefst meerdere clips).
+Op basis van de passage-evaluatie is er **geen bewijs dat `--onset-assist` de recall
+verbetert**. De eerdere conclusie was een artefact van de volledige-opname-evaluatie (de
+52 s-opname tegen een referentie van twee maten). Binnen de referentiepassage is alleen de
+stap A0 → A1 (`gypsy_jazz`-profiel) licht positief.
 
 Deze uitkomst ondersteunt het voorstel om:
 
-1. `--profile gypsy_jazz` en `--onset-assist` als experimentele maar zinvolle opties te
-   bestuderen;
-2. `--lead-selection collapse_cluster` vooralsnog alleen als gefilterd alternatief te
-   beschouwen;
-3. eerst de referentie van `Etude_1` met `onset_s` aan te vullen en dan de ablatie
-   opnieuw te draaien.
+1. `--onset-assist` en `--lead-selection` voorlopig als **experimentele** opties te
+   beschouwen, niet als bewezen verbetering;
+2. eerst de referentie van `Etude_1` met per-noot `onset_s` aan te vullen en de ablatie
+   opnieuw te draaien;
+3. de ablatie daarna op meerdere clips te herhalen voordat een standaardkeuze wordt
+   gemaakt.

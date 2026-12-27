@@ -79,7 +79,8 @@ def _select_lead_candidates(
             else:
                 kept_group = [n for n in group if n.amplitude >= 0.25]
             selected.extend(kept_group)
-            dropped.extend(n for n in group if n not in kept_group)
+            kept_ids = {id(n) for n in kept_group}
+            dropped.extend(n for n in group if id(n) not in kept_ids)
             previous = selected[-1] if selected else None
             continue
         if mode == "context_lead":
@@ -98,12 +99,14 @@ def _select_lead_candidates(
             else:
                 kept_group = candidates
             selected.extend(kept_group)
-            dropped.extend(n for n in group if n not in kept_group)
+            kept_ids = {id(n) for n in kept_group}
+            dropped.extend(n for n in group if id(n) not in kept_ids)
             continue
         upper = max(group, key=lambda n: n.midi)
         kept_group = [upper] if upper.midi >= 55 else list(group)
         selected.extend(kept_group)
-        dropped.extend(n for n in group if n not in kept_group)
+        kept_ids = {id(n) for n in kept_group}
+        dropped.extend(n for n in group if id(n) not in kept_ids)
     return selected, dropped
 
 

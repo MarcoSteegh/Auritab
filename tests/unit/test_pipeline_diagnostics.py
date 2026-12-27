@@ -136,3 +136,21 @@ def test_collapse_cluster_is_validated_by_pipeline():
     with pytest.raises(AuritabError) as info:
         validate_options(bad)
     assert info.value.code == "E_ARG"
+
+
+def test_invalid_onset_assist_options_are_rejected():
+    import pytest
+
+    from auritab.errors import AuritabError
+    from auritab.pipeline import validate_options
+
+    invalid_selection = TranscribeOptions(tuning=parse_tuning("eadgbe"), onset_assist_selection="nope")
+    with pytest.raises(AuritabError) as info:
+        validate_options(invalid_selection)
+    assert info.value.code == "E_ARG"
+
+    for value in (-0.1, 1.5):
+        invalid_threshold = TranscribeOptions(tuning=parse_tuning("eadgbe"), onset_assist_threshold=value)
+        with pytest.raises(AuritabError) as threshold_info:
+            validate_options(invalid_threshold)
+        assert threshold_info.value.code == "E_ARG"

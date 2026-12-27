@@ -28,7 +28,11 @@ from auritab.stages.rhythm import (
     group_and_quantize,
     ticks_per_measure,
 )
-from auritab.stages.transcribe import transcribe_notes
+from auritab.stages.transcribe import (
+    ONSET_ASSIST_SELECTIONS,
+    ONSET_ASSIST_SELECTIONS_TEXT,
+    transcribe_notes,
+)
 from auritab.util.tuning import Tuning
 
 ProgressCallback = Callable[[str, float, str], None]
@@ -56,6 +60,7 @@ def _write_empty_diagnostics(
         "lead_window_s": options.lead_window_s,
         "onset_assist": options.onset_assist,
         "onset_assist_threshold": options.onset_assist_threshold,
+        "onset_assist_selection": options.onset_assist_selection,
         "dedupe_tolerance_s": options.dedupe_tolerance_s,
         "chord_tolerance_s": options.chord_tolerance_s,
     }
@@ -164,9 +169,10 @@ def validate_options(options: TranscribeOptions) -> None:
         raise AuritabError("E_ARG", "lead_window_s mag niet negatief zijn.")
     if not 0.0 <= options.onset_assist_threshold <= 1.0:
         raise AuritabError("E_ARG", "onset_assist_threshold moet tussen 0 en 1 liggen.")
-    if options.onset_assist_selection not in {"highest_note_activation", "highest_onset"}:
+    if options.onset_assist_selection not in ONSET_ASSIST_SELECTIONS:
         raise AuritabError(
-            "E_ARG", "onset_assist_selection moet highest_note_activation of highest_onset zijn."
+            "E_ARG",
+            f"onset_assist_selection moet {ONSET_ASSIST_SELECTIONS_TEXT} zijn.",
         )
     if options.harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise AuritabError("E_ARG", "harmonic_filter_mode moet legacy, annotate_only of disabled zijn.")

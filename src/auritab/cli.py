@@ -41,6 +41,8 @@ from auritab.reference.pdf import (
 )
 from auritab.reference.preview import render_ascii
 from auritab.reference.sequence import format_alignment, load_sequence_predictions
+from auritab.stages.clean import LEAD_SELECTION_MODES, LEAD_SELECTION_MODES_TEXT
+from auritab.stages.transcribe import ONSET_ASSIST_SELECTIONS
 from auritab.util.tuning import midi_to_name, parse_tuning
 
 EXIT_CODES = {
@@ -104,17 +106,10 @@ def _validate_options(options: TranscribeOptions) -> None:
         raise AuritabError("E_ARG", "Maximale fretspanne moet tussen 1 en 8 liggen.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "Profiel moet default of gypsy_jazz zijn.")
-    lead_selection_options = {
-        "none",
-        "upper_cluster",
-        "strong_upper",
-        "context_lead",
-        "collapse_cluster",
-    }
-    if options.lead_selection not in lead_selection_options:
+    if options.lead_selection not in LEAD_SELECTION_MODES:
         raise AuritabError(
             "E_ARG",
-            "Leadselection moet none, upper_cluster, strong_upper, context_lead of collapse_cluster zijn.",
+            f"Leadselection moet {LEAD_SELECTION_MODES_TEXT} zijn.",
         )
     if options.lead_window_s < 0:
         raise AuritabError("E_ARG", "Leadwindow mag niet negatief zijn.")
@@ -2043,13 +2038,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t.add_argument(
         "--lead-selection",
-        choices=[
-            "none",
-            "upper_cluster",
-            "strong_upper",
-            "context_lead",
-            "collapse_cluster",
-        ],
+        choices=sorted(LEAD_SELECTION_MODES),
         default="none",
         help=(
             "Diagnostic lead selector. Every mode is a heuristic: upper_cluster keeps the highest "
@@ -2072,7 +2061,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t.add_argument(
         "--onset-assist-selection",
-        choices=["highest_note_activation", "highest_onset"],
+        choices=sorted(ONSET_ASSIST_SELECTIONS),
         default="highest_note_activation",
         help="Kieswijze wanneer meerdere pitches in dezelfde onset-cluster vallen.",
     )

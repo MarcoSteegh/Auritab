@@ -40,6 +40,26 @@ def _reference_from_json(path: Path) -> ReferenceScore:
     return ReferenceScore.from_dict(data)
 
 
+def _event_onset(event: dict[str, Any]) -> float | None:
+    value = event.get("source_onset_s", event.get("onset_s"))
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _in_passage(rows: list[dict[str, Any]], start_s: float, end_s: float) -> list[dict[str, Any]]:
+    """Restrict predictions to the same window as the reference passage."""
+    selected: list[dict[str, Any]] = []
+    for row in rows:
+        onset = _event_onset(row)
+        if onset is not None and start_s <= onset <= end_s:
+            selected.append(row)
+    return selected
+
+
 def _timed_notes(reference: ReferenceScore) -> list[NoteEvent]:
     notes: list[NoteEvent] = []
     for part in reference.parts:
@@ -92,10 +112,9 @@ def _passage_metrics(
 
 
 def _tuning_from_reference(reference: ReferenceScore):
-    try:
-        return parse_tuning(",".join(reference.tuning))
-    except Exception:
-        return parse_tuning("eadgbe")
+    # Validate loudly: silently falling back to standard tuning can hide a
+    # broken reference and produce misleading metrics.
+    return parse_tuning(",".join(reference.tuning))
 
 
 def _prediction_events(rows: list[dict[str, Any]]) -> list[NoteEvent]:
@@ -146,10 +165,11 @@ def run_ablation(
         assigned_rows = json.loads(
             (result.diagnostics_dir / "assigned_notes.json").read_text(encoding="utf-8")
         )
-        sequence = evaluate_reference_part(reference.parts[0], cleaned_rows)
+        passage_rows = _in_passage(cleaned_rows, passage_start_s, passage_end_s)
+        sequence = evaluate_reference_part(reference.parts[0], passage_rows)
         passage = _passage_metrics(
             timed_reference,
-            _prediction_events(cleaned_rows),
+            _prediction_events(passage_rows),
             start_s=passage_start_s,
             end_s=passage_end_s,
         )
@@ -159,6 +179,7 @@ def run_ablation(
                 "notes_in_score": result.score.n_notes,
                 "cleaned_events": len(cleaned_rows),
                 "assigned_events": len(assigned_rows),
+                "cleaned_events_in_passage": len(passage_rows),
                 "sequence_exact_matches": sequence["exact_matches"],
                 "sequence_edit_distance": sequence["edit_distance"],
                 "sequence_candidate_coverage": sequence["candidate_coverage"]["candidate_pitch_coverage"],
@@ -172,10 +193,12 @@ def run_ablation(
             }
         )
     report = {
-        "schema": "auritab.ablation/1",
+        "schema": "auritab.profile-ablation/1",
         "audio_path": str(audio_path.resolve()),
         "audio_sha256": digest,
         "reference": str(reference_json.resolve()),
+        "bpm": bpm,
+        "model_output_cache": str(cache_path.resolve()) if cache_path is not None else None,
         "passage_bounds_s": [passage_start_s, passage_end_s],
         "timed_reference_available": bool(timed_reference),
         "runs": results,

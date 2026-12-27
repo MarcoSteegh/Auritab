@@ -16,6 +16,9 @@ from auritab.errors import AuritabError
 # TensorFlow is stil houden vóór basic_pitch het importeert.
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
+ONSET_ASSIST_SELECTIONS = frozenset({"highest_note_activation", "highest_onset"})
+ONSET_ASSIST_SELECTIONS_TEXT = "highest_note_activation of highest_onset"
+
 
 @dataclass(slots=True)
 class RawNote:
