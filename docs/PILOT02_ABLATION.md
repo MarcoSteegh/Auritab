@@ -4,7 +4,11 @@ Datum: 2026-12-27
 
 Scope: één audiofragment (`C:\Projecten\AuritabData\Pilot\02\Etude_1.mp3`) tegenover
 de handmatige referentie `Etude_1_manual_v1.json` (maten 1–2, 16 events). Alle runs zijn
-uitgevoerd met dezelfde (model)cache en BPM 180.
+uitgevoerd met dezelfde (model)cache en BPM 180. De hercontrole met de nieuwe cachevalidatie
+bevestigt dat de cache de events exact reproduceert (`cache_verified: true`,
+`cache_message: "decoder reproduces events exactly"`,
+`model_output_cache_sha256: 5d47cc7830ffe75ac616f9a3e62769a9ef1256bad7938f88f97061eb5405f9a9`)
+en levert dezelfde cijfers als hieronder.
 
 De referentie heeft geen individuele `onset_s`-tijden (alleen globale grenzen 0–4 s).
 Daarom zijn de cijfers hieronder _sequence metrics_ op de **referentiepassage** (0–4,2 s):
