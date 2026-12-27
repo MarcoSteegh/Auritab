@@ -44,6 +44,16 @@ def _select_lead_candidates(
     selected: list[RawNote] = []
     previous: RawNote | None = None
     for group in groups:
+        if mode == "collapse_cluster":
+            # Collapse simultaneous overtones into one event. Prefer the melody
+            # candidate: highest amplitude in the upper register, falling back to
+            # the strongest note overall (so bass-only clusters survive).
+            upper = [n for n in group if n.midi >= 55]
+            if upper:
+                selected.append(max(upper, key=lambda n: (n.amplitude, n.midi)))
+            else:
+                selected.append(max(group, key=lambda n: n.amplitude))
+            continue
         if mode == "strong_upper":
             # Keep the highest strong candidate, preferring an upper register
             # without dropping a genuinely weaker low note when the only
@@ -93,8 +103,10 @@ def clean_notes(
     """Filtert zwakke/korte noten, onderdrukt harmonischen en dedupliceert."""
     if harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise ValueError("harmonic_filter_mode must be legacy, annotate_only, or disabled")
-    if lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead"}:
-        raise ValueError("lead_selection must be none, upper_cluster, strong_upper, or context_lead")
+    if lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead", "collapse_cluster"}:
+        raise ValueError(
+            "lead_selection must be none, upper_cluster, strong_upper, context_lead, or collapse_cluster"
+        )
     history = history if history is not None else []
     warnings: list[dict] = []
     parameter_values = {
@@ -149,10 +161,13 @@ def clean_notes(
         for n in notes
         if n.amplitude >= min_amplitude and n.duration_s >= min_duration_s and 21 <= n.midi <= 108
     ]
-    if lead_selection in {"upper_cluster", "strong_upper", "context_lead"} and kept:
-        mode = {"upper_cluster": "upper", "strong_upper": "strong_upper", "context_lead": "context_lead"}[
-            lead_selection
-        ]
+    if lead_selection in {"upper_cluster", "strong_upper", "context_lead", "collapse_cluster"} and kept:
+        mode = {
+            "upper_cluster": "upper",
+            "strong_upper": "strong_upper",
+            "context_lead": "context_lead",
+            "collapse_cluster": "collapse_cluster",
+        }[lead_selection]
         kept = _select_lead_candidates(kept, lead_window_s, mode=mode)
     dropped = len(notes) - len(kept)
     if dropped:

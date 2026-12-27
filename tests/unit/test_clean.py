@@ -109,3 +109,15 @@ def test_context_lead_prefers_nearby_pitch_continuity():
     ]
     cleaned, _ = clean_notes(notes, lead_selection="context_lead", lead_window_s=0.035)
     assert [n.midi for n in cleaned] == [64, 64, 63]
+
+
+def test_collapse_cluster_prefers_upper_melody_then_bass():
+    notes = [
+        note(0.100, 0.500, 40, 0.95),
+        note(0.105, 0.500, 59, 0.45),
+        note(0.110, 0.500, 71, 0.58),
+        note(0.300, 0.700, 60, 0.85),
+        note(0.305, 0.700, 67, 0.60),
+    ]
+    cleaned, _ = clean_notes(notes, lead_selection="collapse_cluster", lead_window_s=0.035)
+    assert [n.midi for n in cleaned] == [71, 60]

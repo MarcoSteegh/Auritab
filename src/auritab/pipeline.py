@@ -147,9 +147,17 @@ def validate_options(options: TranscribeOptions) -> None:
             raise AuritabError("E_ARG", f"{name} mag niet negatief zijn.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "profile moet default of gypsy_jazz zijn.")
-    if options.lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead"}:
+    lead_selections = {
+        "none",
+        "upper_cluster",
+        "strong_upper",
+        "context_lead",
+        "collapse_cluster",
+    }
+    if options.lead_selection not in lead_selections:
         raise AuritabError(
-            "E_ARG", "lead_selection moet none, upper_cluster, strong_upper of context_lead zijn."
+            "E_ARG",
+            "lead_selection moet none, upper_cluster, strong_upper, context_lead of collapse_cluster zijn.",
         )
     if options.lead_window_s < 0:
         raise AuritabError("E_ARG", "lead_window_s mag niet negatief zijn.")

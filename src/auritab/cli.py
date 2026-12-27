@@ -103,9 +103,17 @@ def _validate_options(options: TranscribeOptions) -> None:
         raise AuritabError("E_ARG", "Maximale fretspanne moet tussen 1 en 8 liggen.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "Profiel moet default of gypsy_jazz zijn.")
-    if options.lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead"}:
+    lead_selections = {
+        "none",
+        "upper_cluster",
+        "strong_upper",
+        "context_lead",
+        "collapse_cluster",
+    }
+    if options.lead_selection not in lead_selections:
         raise AuritabError(
-            "E_ARG", "Leadselection moet none, upper_cluster, strong_upper of context_lead zijn."
+            "E_ARG",
+            "Leadselection moet none, upper_cluster, strong_upper, context_lead of collapse_cluster zijn.",
         )
     if options.lead_window_s < 0:
         raise AuritabError("E_ARG", "Leadwindow mag niet negatief zijn.")
@@ -2012,7 +2020,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t.add_argument(
         "--lead-selection",
-        choices=["none", "upper_cluster", "strong_upper", "context_lead"],
+        choices=["none", "upper_cluster", "strong_upper", "context_lead", "collapse_cluster"],
         default="none",
         help=(
             "Diagnostic lead selector. upper_cluster keeps the strongest upper "
