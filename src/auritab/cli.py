@@ -20,6 +20,7 @@ from typing import Any
 from auritab import __version__
 from auritab.doctor import run_doctor
 from auritab.errors import AuritabError
+from auritab.evaluation.ablation import run_ablation
 from auritab.evaluation.metrics import evaluate_notes, load_predictions, load_reference_csv, write_report
 from auritab.evaluation.sweep import run_sweep
 from auritab.export.midi import write_midi
@@ -411,6 +412,27 @@ def _cmd_sweep(args: argparse.Namespace) -> int:
     )
     print(f"Experimenten: {len(report['results'])}; cache gevalideerd: {report['cache_verified']}")
     print(f"Rapport: {args.output}")
+    return 0
+
+
+def _cmd_ablate(args: argparse.Namespace) -> int:
+    report = run_ablation(
+        Path(args.audio),
+        Path(args.reference),
+        Path(args.output_dir),
+        bpm=args.bpm,
+        cache_path=Path(args.model_output_cache) if args.model_output_cache else None,
+        passage_start_s=args.passage_start_s,
+        passage_end_s=args.passage_end_s,
+    )
+    for run in report["runs"]:
+        print(
+            f"{run['id']} profile={run['profile']} assist={run['onset_assist']} "
+            f"lead={run['lead_selection']} score={run['notes_in_score']} "
+            f"clean={run['cleaned_events']} exact={run['sequence_exact_matches']} "
+            f"edit={run['sequence_edit_distance']} cov={run['sequence_candidate_coverage']:.3f}"
+        )
+    print(f"Rapport: {Path(args.output_dir) / 'ablation.json'}")
     return 0
 
 
@@ -2158,6 +2180,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-cache", action="store_true")
     s.add_argument("--no-interactions", action="store_true")
     s.set_defaults(func=_cmd_sweep)
+
+    ab = sub.add_parser("ablate", help="Draai de profiel/onset-assist/lead-selectie-ablatematrix.")
+    ab.add_argument("--audio", required=True)
+    ab.add_argument("--reference", required=True, help="Reference JSON")
+    ab.add_argument("--output-dir", required=True)
+    ab.add_argument("--bpm", type=float, default=180.0)
+    ab.add_argument("--model-output-cache", help="NPZ met gecachte modelactivaties")
+    ab.add_argument("--passage-start-s", type=float, default=0.0)
+    ab.add_argument("--passage-end-s", type=float, default=4.2)
+    ab.set_defaults(func=_cmd_ablate)
 
     sc = sub.add_parser("score", help="Bekijk of bewerk een bestaande .atab.json-score.")
     sc_sub = sc.add_subparsers(dest="score_command", required=True)

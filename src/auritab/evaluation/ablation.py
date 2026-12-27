@@ -1,0 +1,189 @@
+"""Controlled ablation matrix for transcription profile, onset assist and lead selection."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from auritab.evaluation.metrics import NoteEvent, evaluate_notes
+from auritab.pipeline import TranscribeOptions, transcribe
+from auritab.reference.evaluation import evaluate_reference_part
+from auritab.reference.models import ReferenceScore
+from auritab.util.tuning import parse_tuning
+
+
+def ablation_matrix() -> list[dict[str, Any]]:
+    """Fixed set of runs used to compare the experimental switches."""
+    return [
+        {"id": "A0", "profile": "default", "onset_assist": False, "lead_selection": "none"},
+        {"id": "A1", "profile": "gypsy_jazz", "onset_assist": False, "lead_selection": "none"},
+        {"id": "A2", "profile": "gypsy_jazz", "onset_assist": True, "lead_selection": "none"},
+        {
+            "id": "A3",
+            "profile": "gypsy_jazz",
+            "onset_assist": True,
+            "lead_selection": "collapse_cluster",
+        },
+        {
+            "id": "A4",
+            "profile": "gypsy_jazz",
+            "onset_assist": True,
+            "lead_selection": "upper_cluster",
+        },
+    ]
+
+
+def _reference_from_json(path: Path) -> ReferenceScore:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return ReferenceScore.from_dict(data)
+
+
+def _timed_notes(reference: ReferenceScore) -> list[NoteEvent]:
+    notes: list[NoteEvent] = []
+    for part in reference.parts:
+        for event in part.events:
+            if event.onset_s is None:
+                continue
+            for note in event.notes:
+                notes.append(
+                    NoteEvent(
+                        onset_s=float(event.onset_s),
+                        offset_s=event.offset_s,
+                        midi_pitch=note.midi_pitch,
+                        string=note.string,
+                        fret=note.fret,
+                        technique=note.technique,
+                    )
+                )
+    return notes
+
+
+def _passage_metrics(
+    references: list[NoteEvent],
+    predictions: list[NoteEvent],
+    *,
+    start_s: float,
+    end_s: float,
+    tolerance_ms: float = 100.0,
+) -> dict[str, Any]:
+    if not references:
+        return {
+            "available": False,
+            "reason": "Reference has no per-note onset_s timeline; use sequence metrics.",
+        }
+    refs = [note for note in references if start_s <= note.onset_s <= end_s]
+    preds = [note for note in predictions if start_s <= note.onset_s <= end_s]
+    report = evaluate_notes(
+        refs,
+        preds,
+        (tolerance_ms,),
+        audio_duration_s=end_s - start_s,
+        use_mir_eval=False,
+    )
+    return {
+        "available": True,
+        "reference_notes": len(refs),
+        "predicted_notes": len(preds),
+        "tolerance_ms": tolerance_ms,
+        "metrics": report["metrics_by_onset_tolerance_ms"][str(float(tolerance_ms))]["onset_plus_pitch"],
+    }
+
+
+def _tuning_from_reference(reference: ReferenceScore):
+    try:
+        return parse_tuning(",".join(reference.tuning))
+    except Exception:
+        return parse_tuning("eadgbe")
+
+
+def _prediction_events(rows: list[dict[str, Any]]) -> list[NoteEvent]:
+    return [
+        NoteEvent(
+            onset_s=float(row.get("source_onset_s", row.get("onset_s", 0.0))),
+            offset_s=row.get("source_offset_s", row.get("offset_s")),
+            midi_pitch=int(row["midi_pitch"]),
+        )
+        for row in rows
+    ]
+
+
+def run_ablation(
+    audio_path: Path,
+    reference_json: Path,
+    output_dir: Path,
+    *,
+    bpm: float = 180.0,
+    cache_path: Path | None = None,
+    passage_start_s: float = 0.0,
+    passage_end_s: float = 4.2,
+) -> dict[str, Any]:
+    audio_path = Path(audio_path)
+    reference_json = Path(reference_json)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    reference = _reference_from_json(reference_json)
+    timed_reference = _timed_notes(reference)
+    digest = hashlib.sha256(audio_path.read_bytes()).hexdigest()
+    results: list[dict[str, Any]] = []
+    for run in ablation_matrix():
+        run_dir = output_dir / run["id"]
+        options = TranscribeOptions(
+            tuning=_tuning_from_reference(reference),
+            bpm=bpm,
+            profile=run["profile"],
+            onset_assist=run["onset_assist"],
+            lead_selection=run["lead_selection"],
+            diagnostics=True,
+            model_output_cache_path=cache_path if cache_path is not None else None,
+            workdir=run_dir / "work",
+        )
+        result = transcribe(audio_path, options)
+        if result.diagnostics_dir is None:
+            raise RuntimeError("diagnostics=True should produce a diagnostics directory")
+        cleaned_rows = json.loads((result.diagnostics_dir / "cleaned_notes.json").read_text(encoding="utf-8"))
+        assigned_rows = json.loads(
+            (result.diagnostics_dir / "assigned_notes.json").read_text(encoding="utf-8")
+        )
+        sequence = evaluate_reference_part(reference.parts[0], cleaned_rows)
+        passage = _passage_metrics(
+            timed_reference,
+            _prediction_events(cleaned_rows),
+            start_s=passage_start_s,
+            end_s=passage_end_s,
+        )
+        results.append(
+            {
+                **run,
+                "notes_in_score": result.score.n_notes,
+                "cleaned_events": len(cleaned_rows),
+                "assigned_events": len(assigned_rows),
+                "sequence_exact_matches": sequence["exact_matches"],
+                "sequence_edit_distance": sequence["edit_distance"],
+                "sequence_candidate_coverage": sequence["candidate_coverage"]["candidate_pitch_coverage"],
+                "sequence_missing_reference_notes": sequence["candidate_coverage"][
+                    "missing_reference_note_count"
+                ],
+                "sequence_extra_candidate_notes": sequence["candidate_coverage"][
+                    "extra_candidate_note_count"
+                ],
+                "passage": passage,
+            }
+        )
+    report = {
+        "schema": "auritab.ablation/1",
+        "audio_path": str(audio_path.resolve()),
+        "audio_sha256": digest,
+        "reference": str(reference_json.resolve()),
+        "passage_bounds_s": [passage_start_s, passage_end_s],
+        "timed_reference_available": bool(timed_reference),
+        "runs": results,
+    }
+    (output_dir / "ablation.json").write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return report
+
+
+__all__ = ["ablation_matrix", "run_ablation"]
