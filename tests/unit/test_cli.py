@@ -2,9 +2,10 @@ import http.client
 import json
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
-from lxml import etree
+from lxml import etree  # pyright: ignore[reportAttributeAccessIssue]
 
 from auritab import cli as cli_module
 from auritab.cli import EXIT_CODES, _parse_bpm, _parse_formats, _parse_time_signature, build_parser, main
@@ -654,7 +655,7 @@ def test_score_preview_cli_rejects_invalid_score_before_server(tmp_path, monkeyp
 def test_score_preview_cli_starts_server_for_valid_score_without_open(tmp_path, monkeypatch, capsys):
     score_path = _write_score(tmp_path / "preview.atab.json")
     before = score_path.read_bytes()
-    observed: dict[str, object] = {}
+    observed: dict[str, Any] = {}
 
     def fake_serve(self):
         observed["host"] = self.server_address[0]

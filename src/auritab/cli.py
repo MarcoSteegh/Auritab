@@ -103,8 +103,10 @@ def _validate_options(options: TranscribeOptions) -> None:
         raise AuritabError("E_ARG", "Maximale fretspanne moet tussen 1 en 8 liggen.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "Profiel moet default of gypsy_jazz zijn.")
-    if options.lead_selection not in {"none", "upper_cluster", "strong_upper"}:
-        raise AuritabError("E_ARG", "Leadselection moet none, upper_cluster of strong_upper zijn.")
+    if options.lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead"}:
+        raise AuritabError(
+            "E_ARG", "Leadselection moet none, upper_cluster, strong_upper of context_lead zijn."
+        )
     if options.lead_window_s < 0:
         raise AuritabError("E_ARG", "Leadwindow mag niet negatief zijn.")
     if not 0.0 <= options.min_amplitude <= 1.0:
@@ -159,6 +161,8 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
             harmonic_filter_mode=args.harmonic_filter_mode,
             lead_selection=args.lead_selection,
             lead_window_s=args.lead_window_s,
+            onset_assist=bool(args.onset_assist),
+            onset_assist_threshold=args.onset_assist_threshold,
             dedupe_tolerance_s=args.dedupe_tolerance_s,
             chord_tolerance_s=args.chord_tolerance_s,
             diagnostics=args.diagnostics,
@@ -2008,7 +2012,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     t.add_argument(
         "--lead-selection",
-        choices=["none", "upper_cluster", "strong_upper"],
+        choices=["none", "upper_cluster", "strong_upper", "context_lead"],
         default="none",
         help=(
             "Diagnostic lead selector. upper_cluster keeps the strongest upper "
@@ -2016,6 +2020,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     t.add_argument("--lead-window-s", type=float, default=0.035, help="Venster voor --lead-selection")
+    t.add_argument(
+        "--onset-assist",
+        action="store_true",
+        help="Herstel korte/zwakke noten uit sterke onset-pieken die de standaarddecoder mist.",
+    )
+    t.add_argument(
+        "--onset-assist-threshold",
+        type=float,
+        default=0.55,
+        help="Minimale onset-activatie voor --onset-assist (0-1)",
+    )
     t.add_argument("--dedupe-tolerance-s", type=float, default=0.03)
     t.add_argument("--chord-tolerance-s", type=float, default=0.04)
     t.add_argument("--diagnostics", action="store_true", help="Bewaar per-stage diagnostics")

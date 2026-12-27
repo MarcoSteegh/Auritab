@@ -22,7 +22,9 @@ def _overlap_ratio(a: RawNote, b: RawNote) -> float:
     return (end - start) / shortest
 
 
-def _select_lead_candidates(notes: list[RawNote], window_s: float, *, mode: str = "upper") -> list[RawNote]:
+def _select_lead_candidates(
+    notes: list[RawNote], window_s: float, *, mode: str = "upper", continuity_semitones: int = 7
+) -> list[RawNote]:
     """Keep the strongest upper candidate per almost-simultaneous onset cluster.
 
     This is a deliberately conservative diagnostic lead selector: it does not
@@ -40,6 +42,7 @@ def _select_lead_candidates(notes: list[RawNote], window_s: float, *, mode: str 
         else:
             groups[-1].append(note)
     selected: list[RawNote] = []
+    previous: RawNote | None = None
     for group in groups:
         if mode == "strong_upper":
             # Keep the highest strong candidate, preferring an upper register
@@ -50,6 +53,23 @@ def _select_lead_candidates(notes: list[RawNote], window_s: float, *, mode: str 
                 selected.append(max(upper, key=lambda n: (n.amplitude, n.midi)))
             else:
                 selected.extend(n for n in group if n.amplitude >= 0.25)
+            previous = selected[-1]
+            continue
+        if mode == "context_lead":
+            candidates = [n for n in group if n.amplitude >= 0.25]
+            if not candidates:
+                candidates = group
+            upper = [n for n in candidates if n.midi >= 55]
+            if previous is not None and upper:
+                near = [n for n in upper if abs(n.midi - previous.midi) <= continuity_semitones]
+                if near:
+                    upper = near
+            if upper:
+                chosen = max(upper, key=lambda n: (n.amplitude, n.midi))
+                selected.append(chosen)
+                previous = chosen
+            else:
+                selected.extend(candidates)
             continue
         upper = max(group, key=lambda n: n.midi)
         if upper.midi >= 55:
@@ -73,8 +93,8 @@ def clean_notes(
     """Filtert zwakke/korte noten, onderdrukt harmonischen en dedupliceert."""
     if harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise ValueError("harmonic_filter_mode must be legacy, annotate_only, or disabled")
-    if lead_selection not in {"none", "upper_cluster", "strong_upper"}:
-        raise ValueError("lead_selection must be none, upper_cluster, or strong_upper")
+    if lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead"}:
+        raise ValueError("lead_selection must be none, upper_cluster, strong_upper, or context_lead")
     history = history if history is not None else []
     warnings: list[dict] = []
     parameter_values = {
@@ -129,8 +149,10 @@ def clean_notes(
         for n in notes
         if n.amplitude >= min_amplitude and n.duration_s >= min_duration_s and 21 <= n.midi <= 108
     ]
-    if lead_selection in {"upper_cluster", "strong_upper"} and kept:
-        mode = "strong_upper" if lead_selection == "strong_upper" else "upper"
+    if lead_selection in {"upper_cluster", "strong_upper", "context_lead"} and kept:
+        mode = {"upper_cluster": "upper", "strong_upper": "strong_upper", "context_lead": "context_lead"}[
+            lead_selection
+        ]
         kept = _select_lead_candidates(kept, lead_window_s, mode=mode)
     dropped = len(notes) - len(kept)
     if dropped:

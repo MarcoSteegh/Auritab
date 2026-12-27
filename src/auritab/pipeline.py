@@ -102,6 +102,8 @@ class TranscribeOptions:
     profile: str = "default"
     lead_selection: str = "none"
     lead_window_s: float = 0.035
+    onset_assist: bool = False
+    onset_assist_threshold: float = 0.55
     # Existing defaults are intentionally preserved for compatibility.
     minimum_note_length_ms: float = 127.7
     harmonic_filter_mode: str = "legacy"
@@ -145,10 +147,14 @@ def validate_options(options: TranscribeOptions) -> None:
             raise AuritabError("E_ARG", f"{name} mag niet negatief zijn.")
     if options.profile not in {"default", "gypsy_jazz"}:
         raise AuritabError("E_ARG", "profile moet default of gypsy_jazz zijn.")
-    if options.lead_selection not in {"none", "upper_cluster", "strong_upper"}:
-        raise AuritabError("E_ARG", "lead_selection moet none, upper_cluster of strong_upper zijn.")
+    if options.lead_selection not in {"none", "upper_cluster", "strong_upper", "context_lead"}:
+        raise AuritabError(
+            "E_ARG", "lead_selection moet none, upper_cluster, strong_upper of context_lead zijn."
+        )
     if options.lead_window_s < 0:
         raise AuritabError("E_ARG", "lead_window_s mag niet negatief zijn.")
+    if not 0.0 <= options.onset_assist_threshold <= 1.0:
+        raise AuritabError("E_ARG", "onset_assist_threshold moet tussen 0 en 1 liggen.")
     if options.harmonic_filter_mode not in {"legacy", "annotate_only", "disabled"}:
         raise AuritabError("E_ARG", "harmonic_filter_mode moet legacy, annotate_only of disabled zijn.")
 
@@ -226,6 +232,8 @@ def transcribe(
             model_output_path=model_output_path,
             model_output_cache_path=options.model_output_cache_path,
             cache_allowed=options.model_output_cache_path is not None,
+            onset_assist=options.onset_assist,
+            onset_assist_threshold=options.onset_assist_threshold,
         )
         for note in raw_notes:
             history.append(
@@ -343,6 +351,8 @@ def transcribe(
                 "harmonic_filter_mode": options.harmonic_filter_mode,
                 "lead_selection": options.lead_selection,
                 "lead_window_s": options.lead_window_s,
+                "onset_assist": options.onset_assist,
+                "onset_assist_threshold": options.onset_assist_threshold,
                 "dedupe_tolerance_s": options.dedupe_tolerance_s,
                 "chord_tolerance_s": options.chord_tolerance_s,
                 "bpm": options.bpm,

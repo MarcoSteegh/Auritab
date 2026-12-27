@@ -66,6 +66,92 @@ def _model_path() -> Path | str:
     return base
 
 
+def _recover_from_onsets(
+    model_output: dict[str, Any],
+    notes: list[RawNote],
+    *,
+    min_onset_activation: float = 0.55,
+    onset_window_s: float = 0.08,
+    min_note_activation: float = 0.05,
+    max_candidates_per_onset: int = 1,
+    selection: str = "highest_note_activation",
+) -> list[RawNote]:
+    """Recover short/weak notes that Basic Pitch's decoder dropped.
+
+    Basic Pitch only emits a note when the frame activation stays above
+    ``frame_threshold`` for ``minimum_note_length``. Fast gypsy-jazz melody
+    notes often have a strong onset peak but a frame activation that never
+    reaches that threshold, so the decoder silently drops them. This pass
+    looks for strong onset peaks that are not already covered by a decoded
+    note and reinstates one short event per onset.
+    """
+    onset = model_output.get("onset")
+    note_act = model_output.get("note")
+    if onset is None or note_act is None:
+        return []
+    from basic_pitch.constants import ANNOTATIONS_FPS
+
+    midi_offset = 21
+    n_pitches = onset.shape[1]
+    peaks: list[tuple[float, int, float, float]] = []
+    for column in range(max(0, 55 - midi_offset), min(n_pitches, 77 - midi_offset)):
+        column_values = onset[:, column]
+        for frame in range(2, len(column_values) - 2):
+            value = float(column_values[frame])
+            if (
+                value >= min_onset_activation
+                and value >= float(column_values[frame - 1])
+                and value >= float(column_values[frame + 1])
+            ):
+                peaks.append(
+                    (
+                        frame / ANNOTATIONS_FPS,
+                        column + midi_offset,
+                        value,
+                        float(note_act[frame, column]),
+                    )
+                )
+    peaks.sort(key=lambda item: (item[0], item[1]))
+
+    groups: list[list[tuple[float, int, float, float]]] = []
+    for peak in peaks:
+        if not groups or peak[0] - groups[-1][0][0] > onset_window_s:
+            groups.append([peak])
+        else:
+            groups[-1].append(peak)
+
+    covered = [(note.onset_s, note.midi) for note in notes]
+    recovered: list[RawNote] = []
+    for group in groups:
+        candidates = [
+            peak
+            for peak in group
+            if peak[3] >= min_note_activation
+            and not any(abs(peak[0] - onset_s) <= 0.08 and pitch == peak[1] for onset_s, pitch in covered)
+        ]
+        if not candidates:
+            continue
+        if selection == "highest_note_activation":
+            # A melody note is normally the candidate with the strongest frame
+            # activation in the cluster; this separates it from quieter
+            # overtones that share the onset.
+            candidates.sort(key=lambda item: (item[3], item[2]), reverse=True)
+        else:
+            candidates.sort(key=lambda item: (item[2], item[3]), reverse=True)
+        for time_s, midi, _onset_value, note_value in candidates[:max_candidates_per_onset]:
+            recovered.append(
+                RawNote(
+                    onset_s=time_s,
+                    offset_s=time_s + 0.12,
+                    midi=int(midi),
+                    amplitude=float(note_value),
+                    detection_source="basic_pitch_onset_recovery",
+                )
+            )
+            covered.append((time_s, int(midi)))
+    return recovered
+
+
 def transcribe_notes(
     wav_path: Path,
     onset_threshold: float = 0.5,
@@ -76,6 +162,9 @@ def transcribe_notes(
     model_output_path: Path | None = None,
     model_output_cache_path: Path | None = None,
     cache_allowed: bool = True,
+    onset_assist: bool = False,
+    onset_assist_threshold: float = 0.55,
+    onset_assist_selection: str = "highest_note_activation",
 ) -> list[RawNote]:
     """Detecteert noten in een mono WAV-bestand."""
     try:
@@ -124,6 +213,21 @@ def transcribe_notes(
         note = _normalise_event(event)
         if note is not None:
             note.candidate_id = f"bp-{index:06d}"
+            note.raw_onset_s = float(note.onset_s)
+            note.raw_offset_s = float(note.offset_s)
+            note.source_onset_s = note.onset_s + source_time_offset_s
+            note.source_offset_s = note.offset_s + source_time_offset_s
+            notes.append(note)
+
+    if onset_assist:
+        recovered = _recover_from_onsets(
+            model_output,
+            notes,
+            min_onset_activation=onset_assist_threshold,
+            selection=onset_assist_selection,
+        )
+        for note in recovered:
+            note.candidate_id = f"bp-{len(notes):06d}"
             note.raw_onset_s = float(note.onset_s)
             note.raw_offset_s = float(note.offset_s)
             note.source_onset_s = note.onset_s + source_time_offset_s

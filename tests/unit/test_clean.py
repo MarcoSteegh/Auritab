@@ -98,3 +98,14 @@ def test_strong_upper_prefers_clear_lead_amplitude_over_exact_highest():
     ]
     cleaned, _ = clean_notes(notes, lead_selection="strong_upper", lead_window_s=0.035)
     assert [n.midi for n in cleaned] == [71]
+
+
+def test_context_lead_prefers_nearby_pitch_continuity():
+    notes = [
+        note(0.100, 0.500, 64, 0.9),
+        note(0.200, 0.600, 64, 0.65),
+        note(0.205, 0.600, 76, 0.75),
+        note(0.300, 0.700, 63, 0.45),
+    ]
+    cleaned, _ = clean_notes(notes, lead_selection="context_lead", lead_window_s=0.035)
+    assert [n.midi for n in cleaned] == [64, 64, 63]
