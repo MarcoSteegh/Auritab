@@ -8,7 +8,8 @@ een score die je kunt openen in OxiGuitar, Guitar Pro, MuseScore of je DAW.
 
 > Status: **v0.1 (MVP, monofoon)** — de pijplijn `audio → noten → fretten → ritme → JSON/MusicXML/MIDI`
 > werkt via de commandoregel en is getest op gesynthetiseerde gitaarfixtures. Nog niet getest op
-> echte opnames. Bronseparatie (Demucs) is optioneel beschikbaar; de OxiGuitar-plugin volgt.
+> echte opnames. Bronseparatie (Demucs) is optioneel beschikbaar; de lokale webwerkbank
+> (`auritab ui`) is er voor transcriptie, preview en diagnose. De OxiGuitar-plugin volgt.
 
 ## Wat werkt er nu?
 
@@ -20,7 +21,11 @@ een score die je kunt openen in OxiGuitar, Guitar Pro, MuseScore of je DAW.
 - **Uitvoer**: `auritab.score/1`-JSON, MusicXML 4.0 (tab-staff) en MIDI (type 1).
 - **Bronseparatie (optioneel)**: `--separate` isoleert eerst de gitaarstem met Demucs
   `htdemucs_6s`; alleen beschikbaar na installatie van de extra `separation`.
-- **CLI**: `transcribe`, `export` en `doctor`, met NDJSON-voortgang voor de latere plugin.
+- **CLI**: `transcribe`, `export`, `doctor`, `ui` en evaluatie-/referentietools, met NDJSON-voortgang
+  voor de latere plugin.
+- **Lokale webwerkbank (`auritab ui`)**: browserwerkbank op `127.0.0.1` voor uploaden, transcriptie
+  met voortgang, read-only tabpreview, downloads (JSON/MusicXML/MIDI) en `doctor`. Geen tab-editor
+  (bewerken doe je in OxiTab); standaard alleen loopback met sessietoken.
 
 ## Installatie (Windows)
 
@@ -60,6 +65,9 @@ gewichten is onduidelijk en voor de zesbronvariant `htdemucs_6s` vermoedelijk ni
 .venv\Scripts\auritab.exe transcribe solo.wav --out-dir out
 
 # 3. Open out\solo.musicxml in OxiGuitar / MuseScore / Guitar Pro, of out\solo.mid in je DAW
+
+# 4. Of open de lokale webwerkbank (transcriptie, preview en diagnose; geen editor)
+.venv\Scripts\auritab.exe ui
 ```
 
 Opties:
@@ -74,6 +82,7 @@ auritab transcribe <audio> [--out-dir DIR] [--format json,musicxml,midi]
                    [--separate]   # gitaarstem isoleren met Demucs (extra 'separation')
 auritab export <score.atab.json> --format musicxml|midi --out <bestand>
 auritab doctor
+auritab ui [--port N] [--no-open] [--runs-dir DIR]
 ```
 
 Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
@@ -81,6 +90,30 @@ Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
 ```powershell
 .venv\Scripts\auritab.exe transcribe solo.wav --out-dir out --progress ndjson
 ```
+
+## Lokale webwerkbank (`auritab ui`)
+
+`auritab ui` start een lokale browserwerkbank op `127.0.0.1` (standaard op een vrije poort) en opent
+die in je browser. De UI gebruikt alleen de Python-standaardbibliotheek en start transcripties als
+subproces via het bestaande `auritab transcribe --progress ndjson`-contract.
+
+Wat de werkbank nu doet (UI-1):
+
+- een audiobestand kiezen (max. 300 MB; wav, mp3, flac, m4a, ogg, opus, aiff, aif, mp4, webm, mkv,
+  mov, wma) met opties voor stemming, capo, tempo (`auto` of BPM), maatsoort, profiel (`default` of
+  `gypsy_jazz`) en optioneel gitaarstem isoleren (`--separate`; alleen selecteerbaar als `torch` en
+  `demucs` in de omgeving geïnstalleerd zijn);
+- voortgang per stage volgen en een wachtende of lopende taak annuleren;
+- het resultaat bekijken (noten, events, maten, tempo, waarschuwingen), de read-only tabpreview openen
+  en JSON, MusicXML en MIDI downloaden;
+- de omgevingscontrole (`auritab doctor`) bekijken.
+
+Bewust **geen editor**: score-editing gebeurt in OxiTab (of via de CLI). De server luistert alleen op
+`127.0.0.1`, controleert de `Host`-header en vereist een sessietoken dat bij het laden van de pagina
+wordt meegegeven. Elke taak krijgt een eigen map onder `--runs-dir` (standaard
+`%USERPROFILE%\.auritab\ui-runs`, met invoer, uitvoer, werkmap en `stderr.log`); die mappen worden
+niet automatisch opgeruimd. Nog niet in de UI: diagnostics-viewer, evaluatie- en sweep-rapporten en
+de OxiGuitar-integratie (latere stappen).
 
 ## Wat Auritab (nog) niet doet
 
@@ -90,7 +123,8 @@ Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
   opnames gemeten.
 - **Technieken** zoals bends, slides, hammer-ons en palm mutes worden nog niet genoteerd.
 - **Opmaat en triolen**: het raster ankert op de eerste noot en gebruikt zestienden.
-- Geen caching en geen `auritab eval`; die volgen in M2/M4.
+- **Geen tab-editor in Auritab**: de webwerkbank is read-only voor scores; bewerken doe je in OxiTab
+  of met `auritab score edit`.
 - Het resultaat is een **concept**: controleer het in de editor en corrigeer waar nodig.
 
 ## Ontwikkelen en testen
@@ -125,7 +159,8 @@ src/auritab/        Python-package en CLI
   stages/           ingest, transcribe (Basic Pitch), clean, rhythm, fret (Viterbi)
   model/            score-dataclasses, validatie, JSON Schema
   export/           MusicXML en MIDI
-tests/              unit- en integratietests + synth-fixtures
+  ui/               lokale webwerkbank: server, jobrunner, static (HTML/CSS/JS), read-only preview
+tests/              unit- en integratietests + synth-fixtures (incl. UI-server-tests)
 scripts/check.ps1   lint + format-controle + tests in één keer
 ```
 

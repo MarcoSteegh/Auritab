@@ -169,28 +169,54 @@ Kanoniek JSON-model (`auritab.score/1`), de bron voor alle exports en de plugin:
 | `.gp` (GP7) | Guitar Pro 7/8, OxiGuitar | via OxiGuitar-CLI (MusicXML → gp) of alphaTab `Gp7Exporter` |
 | `.gp5` | ouder formaat | niet nodig zolang GP7/ MusicXML werkt |
 
-## 5. IPC-contract (plugin ↔ sidecar)
+## 5. IPC-contract (plugin/UI ↔ sidecar)
 
-De plugin start:
+De plugin en de webwerkbank starten de sidecar als subproces:
 
 ```
-auritab transcribe --input "<pad>" --tuning eadgbe --capo 0 --bpm auto --time 4/4 \
-                   --format json --no-color --progress ndjson
+auritab transcribe "<pad>" --out-dir "<map>" --workdir "<map>" --format json,musicxml,midi \
+                   --tuning eadgbe --capo 0 --bpm auto --time 4/4 \
+                   --progress ndjson --diagnostics
 ```
 
 Stdout is **NDJSON**, één object per regel:
 
 ```json
-{"type":"progress","stage":"separate","pct":0.42,"message":"Gitaar isoleren…"}
-{"type":"progress","stage":"transcribe","pct":0.80,"message":"Noten herkennen…"}
-{"type":"result","schema":"auritab.score/1","path":"C:\\Users\\...\\Temp\\auritab\\abc.json"}
-{"type":"error","code":"E_NO_AUDIO","message":"Geen audiospoor gevonden"}
+{"type":"progress","stage":"separate","pct":0.01,"message":"Gitaarstem isoleren..."}
+{"type":"progress","stage":"transcribe","pct":0.1,"message":"Noten herkennen..."}
+{"type":"result","schema":"auritab.score/1","title":"solo","notes":42,"events":38,"measures":8,"tempo":120.0,"tempo_estimated":false,"time_signature":[4,4],"warnings":0,"warning_messages":[],"files":{"json":"...\\solo.atab.json","musicxml":"...\\solo.musicxml","midi":"...\\solo.mid"},"diagnostics":"...\\diagnostics"}
+{"type":"error","code":"E_MODEL","message":"..."}
 ```
 
-- Voortgangsfasen: `ingest`, `separate`, `transcribe`, `clean`, `rhythm`, `fret`, `export`.
+- Voortgangsfasen: `separate` (alleen met `--separate`), `ingest`, `transcribe`, `clean`, `rhythm`,
+  `fret`, `assemble`, `done`.
 - Stderr is alleen voor logs (nooit voor data).
-- Annuleren = proces stoppen; tijdelijke map wordt opgeruimd.
-- Exitcodes: `0` ok, `2` ongeldige invoer, `3` model/afhankelijkheid ontbreekt, `1` overig.
+- Annuleren = proces stoppen; de UI laat de taakmap staan zodat resultaten lokaal beschikbaar blijven.
+- Exitcodes: `0` ok, `2` ongeldige invoer, `3` model/afhankelijkheid ontbreekt, `4` niet
+  geïmplementeerd, `1` overig.
+
+### Lokale webwerkbank (`auritab ui`, UI-1)
+
+`auritab ui` start een lokale browserwerkbank op `127.0.0.1` met alleen de Python-standaardbibliotheek
+(`http.server.ThreadingHTTPServer`) en statische HTML/CSS/JS; geen Node of extra runtime-dependency.
+
+- **Routes**: `GET /` (werkbank), `GET /static/...`, `GET /api/status`, `GET /api/doctor`,
+  `GET /api/jobs`, `GET /api/jobs/<id>`, `POST /api/transcribe` (opties en `filename` als
+  queryparameters, ruwe audiobytes als body), `DELETE /api/jobs/<id>` (annuleren),
+  `GET /api/jobs/<id>/preview` (alleen-lezen preview) en
+  `GET /api/jobs/<id>/download/{json,musicxml,midi}`.
+- **Veiligheid**: bindt uitsluitend op `127.0.0.1`, controleert de `Host`-header, vereist een
+  willekeurige sessietoken (`X-Auritab-Token` of `?token=`), gebruikt eenzelfde-origin CSP, geen
+  CORS, exacte routes zonder padparameters, een uploadlimiet (300 MB) en downloads alleen uit de
+  taakmap van de job.
+- **Geen editor**: er zijn bewust geen bewerk-, opslag- of shell-endpoints. Bewerken gebeurt in
+  OxiTab of met `auritab score edit`.
+- **Uitvoering**: elke taak krijgt `<runs-dir>/<job-id>/{input,out,work}` en draait als subproces
+  `python -m auritab transcribe ... --progress ndjson --diagnostics` via één achtergrondworker met
+  wachtrij; annuleren beëindigt het subproces. De standaardmap is `~/.auritab/ui-runs`.
+- **Fasering**: UI-1 (nu) = transcriptie, voortgang, resultaat, read-only preview, downloads en
+  `doctor`; UI-2 = diagnostics-viewer en `eval`; UI-3 = `sweep`, `ablate` en referentietools. Daarna
+  een dunne OxiGuitar-plugin bovenop hetzelfde NDJSON-contract.
 
 ## 6. OxiGuitar-plugin
 
@@ -221,11 +247,12 @@ C:\Projecten\Auritab\
 │  └─ adr\                   # beslissingen (bv. 0001-python-sidecar.md)
 ├─ pyproject.toml            # Python-package "auritab" + CLI-entrypoint
 ├─ src\auritab\
-│  ├─ cli.py                 # commando's: transcribe, export, eval, doctor
+│  ├─ cli.py                 # commando's: transcribe, export, eval, doctor, ui, ...
 │  ├─ pipeline.py            # orkestratie + caching
 │  ├─ stages\                # ingest, separate, transcribe, clean, rhythm, fret
 │  ├─ model\                 # score-dataclasses, JSON Schema, validatie
 │  ├─ export\                # musicxml.py, midi.py, gp.py
+│  ├─ ui\                    # lokale webwerkbank: server, jobs, static, read-only preview
 │  └─ util\                  # audio, tuning-parser, logging
 ├─ plugin\                   # Rust: oxiguitar-plugin
 │  ├─ Cargo.toml · manifest.json · build-oxp.ps1
@@ -305,6 +332,10 @@ C:\Projecten\Auritab\
 | **M3 OxiGuitar-plugin** | spike (score-model), manifest, tool `transcribe-audio`, tab met voortgang, `host.apply`, contract-tests | tab in OxiGuitar → audio kiezen → concept in de score, undo-baar | 3–5 dagen |
 | **M4 Evaluatie & technieken** | GuitarSet-harness, confidence-kalibratie, bends/slides/hammer-ons, betere kwantisatie | `docs/BENCHMARK.md` met cijfers; technieken in het model | 1–2 weken |
 | **M5 Extra's** | video/frethand (MediaPipe), LLM-reviewlaag, `.gp`-export, alphaTab-webeditor, TuxGuitar-bridge | optioneel | later |
+
+Naast de M-fasen is **UI-1** (lokale webwerkbank `auritab ui`: transcriptie, voortgang, read-only
+preview, downloads en `doctor`; geen editor) geïmplementeerd. UI-2 (diagnostics-viewer en `eval`) en
+UI-3 (`sweep`, `ablate`, referentietools) volgen.
 
 ## 12. Definition of Done voor v1.0
 

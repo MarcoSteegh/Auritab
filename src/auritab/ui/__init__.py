@@ -1,0 +1,1 @@
+"""Lokale gebruikersinterface voor Auritab."""

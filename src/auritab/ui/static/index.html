@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="auritab-token" content="__AURITAB_TOKEN__">
+  <title>Auritab - Lokale werkbank</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">A</div>
+      <div>
+        <h1>Auritab</h1>
+        <p>Lokale transcriptie-werkbank</p>
+      </div>
+    </div>
+    <div class="status-pills" id="statusPills" aria-live="polite">
+      <span class="pill pill-muted">Verbinden...</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card" id="newTranscriptionCard" aria-labelledby="newTranscriptionHeading">
+      <div class="card-head">
+        <div>
+          <h2 id="newTranscriptionHeading">Nieuwe transcriptie</h2>
+          <p class="muted">Kies een audio- of videobestand en laat Auritab er een concept-tab van maken.</p>
+        </div>
+      </div>
+      <form id="transcribeForm" novalidate>
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="audioFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.opus,.aiff,.aif,.mp4,.webm,.mkv,.mov,.wma,audio/*,video/*" hidden>
+          <div class="dropzone-icon" aria-hidden="true">&#9835;</div>
+          <div class="dropzone-text">
+            <strong id="dropzoneTitle">Sleep een bestand hierheen</strong>
+            <span class="muted">of <button type="button" class="link-button" id="chooseFile">kies een bestand</button> op deze computer</span>
+          </div>
+          <div class="file-info" id="fileInfo" hidden></div>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Stemming</span>
+            <input id="tuning" list="tuningPresets" value="eadgbe" autocomplete="off" spellcheck="false">
+            <datalist id="tuningPresets">
+              <option value="eadgbe">standaard (E A D G B E)</option>
+              <option value="dropd">drop D</option>
+              <option value="eb">Eb-tuning</option>
+              <option value="dstandard">D standard</option>
+              <option value="dropc">drop C</option>
+              <option value="openg">open G</option>
+              <option value="opend">open D</option>
+              <option value="dadgad">DADGAD</option>
+            </datalist>
+          </label>
+          <label class="field field-narrow">
+            <span>Capo</span>
+            <input id="capo" type="number" min="0" max="24" step="1" value="0">
+          </label>
+          <label class="field field-narrow">
+            <span>Tempo (BPM)</span>
+            <input id="bpm" value="auto" inputmode="decimal" autocomplete="off">
+          </label>
+          <label class="field field-narrow">
+            <span>Maatsoort</span>
+            <input id="timeSignature" value="4/4" list="timePresets" autocomplete="off">
+            <datalist id="timePresets">
+              <option value="4/4"></option>
+              <option value="3/4"></option>
+              <option value="2/4"></option>
+              <option value="6/8"></option>
+            </datalist>
+          </label>
+          <label class="field">
+            <span>Profiel</span>
+            <select id="profile">
+              <option value="default">default</option>
+              <option value="gypsy_jazz">gypsy_jazz (experimenteel)</option>
+            </select>
+          </label>
+          <label class="check-field" id="separateField">
+            <input type="checkbox" id="separate">
+            <span>
+              <strong>Gitaarstem isoleren</strong> <span class="tag">Demucs</span>
+              <small class="muted" id="separateHint">Beschikbaarheid controleren...</small>
+            </span>
+          </label>
+        </div>
+
+        <div class="actions">
+          <button type="submit" class="primary" id="submitBtn">Transcribeer</button>
+          <span class="form-error" id="formError" role="alert"></span>
+        </div>
+      </form>
+    </section>
+
+    <div class="workbench">
+      <section class="card jobs-card" aria-labelledby="jobsHeading">
+        <div class="card-head">
+          <h2 id="jobsHeading">Taken</h2>
+          <span class="muted small" id="jobsCount"></span>
+        </div>
+        <div id="jobList" class="job-list"></div>
+      </section>
+
+      <section class="card job-detail" aria-labelledby="jobHeading">
+        <div class="card-head">
+          <div>
+            <h2 id="jobHeading">Geen taak gekozen</h2>
+            <p class="muted small" id="jobSubtitle">Start een transcriptie of kies een taak links.</p>
+          </div>
+          <button type="button" class="danger" id="cancelBtn" hidden>Annuleer</button>
+        </div>
+
+        <div id="emptyJob" class="empty-state">
+          <p>Upload een fragment, bijvoorbeeld een korte solo of mix, en volg hier de voortgang.</p>
+          <p class="muted small">Resultaten blijven lokaal. De tabpreview is alleen-lezen; bewerken doe je in OxiTab.</p>
+        </div>
+
+        <div id="jobProgress" hidden>
+          <div class="progress-head">
+            <span id="progressStage" class="tag"></span>
+            <span id="progressPct" class="muted small"></span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progressTrack">
+            <div class="progress-bar" id="progressBar"></div>
+          </div>
+          <p id="progressMessage" class="progress-message"></p>
+          <ol id="progressLog" class="progress-log" aria-label="Voortgangslog"></ol>
+        </div>
+
+        <div id="jobError" class="alert alert-error" hidden></div>
+
+        <div id="jobResult" hidden>
+          <div class="result-stats" id="resultStats"></div>
+          <div id="resultWarnings" hidden>
+            <h3>Waarschuwingen</h3>
+            <ul class="warning-list" id="warningList"></ul>
+          </div>
+          <div class="result-actions">
+            <h3>Bestanden</h3>
+            <div class="download-buttons" id="downloadButtons"></div>
+            <button type="button" class="secondary" id="togglePreviewBtn" aria-expanded="false">Tabpreview tonen</button>
+          </div>
+          <div class="preview-wrap" id="previewWrap" hidden>
+            <iframe id="previewFrame" title="Alleen-lezen tabpreview" loading="lazy"></iframe>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="doctorHeading">
+      <div class="card-head">
+        <div>
+          <h2 id="doctorHeading">Omgeving</h2>
+          <p class="muted small">Controle door <code>auritab doctor</code>: Python, ffmpeg, model en optionele modules.</p>
+        </div>
+        <button type="button" class="secondary" id="refreshDoctor">Opnieuw controleren</button>
+      </div>
+      <div id="doctorList" class="doctor-list"><p class="muted small">Controleren...</p></div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Lokaal op 127.0.0.1 &middot; alleen transcriptie, voorvertoning en diagnose &middot; editor staat uit: bewerk je tab in OxiTab.
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

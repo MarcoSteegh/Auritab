@@ -1,0 +1,499 @@
+"""Lokale HTTP-server voor de Auritab-webwerkbank.
+
+Alleen bereikbaar op 127.0.0.1, met sessietoken en Host-controle. De UI heeft
+bewust geen editor-endpoints; bewerken gebeurt in OxiTab of via de CLI.
+"""
+
+from __future__ import annotations
+
+import html
+import importlib.util
+import json
+import re
+import secrets
+import uuid
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+from auritab import __version__
+from auritab.doctor import run_doctor
+from auritab.errors import AuritabError
+from auritab.model.score import Score, validate_score
+from auritab.ui.jobs import (
+    ALLOWED_AUDIO_EXTENSIONS,
+    CommandBuilder,
+    Job,
+    JobManager,
+    build_transcribe_command,
+    validate_audio_filename,
+)
+from auritab.ui.preview import is_local_host, preview_payload, render_score_preview_html
+from auritab.util.tuning import parse_tuning
+
+DEFAULT_MAX_UPLOAD_BYTES = 300 * 1024 * 1024
+STATIC_DIR = Path(__file__).with_name("static")
+_STATIC_FILES = {
+    "/static/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/static/app.js": ("app.js", "text/javascript; charset=utf-8"),
+}
+_JOB_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})$")
+_JOB_PREVIEW_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})/preview$")
+_JOB_DOWNLOAD_ROUTE = re.compile(r"^/api/jobs/([0-9a-f]{12})/download/(json|musicxml|midi)$")
+_FORMATS = {"json", "musicxml", "midi"}
+_TIME_ROUTE = re.compile(r"^(\d+)/(\d+)$")
+_VALID_DENOMINATORS = (1, 2, 4, 8, 16, 32)
+_UI_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'none'"
+)
+
+
+def _module_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _separation_missing() -> list[str]:
+    return [name for name in ("torch", "demucs") if not _module_available(name)]
+
+
+def _query_value(query: dict[str, list[str]], name: str, default: str) -> str:
+    values = query.get(name)
+    if not values:
+        return default
+    return values[0]
+
+
+def _validate_bpm(value: str) -> str:
+    text = value.strip()
+    if text.lower() in {"auto", "", "none"}:
+        return "auto"
+    try:
+        bpm = float(text)
+    except ValueError as exc:
+        raise ValueError(f"Ongeldig tempo {value!r}; gebruik 'auto' of een getal.") from exc
+    if not 20.0 <= bpm <= 400.0:
+        raise ValueError("Tempo moet tussen 20 en 400 BPM liggen.")
+    return text
+
+
+def _validate_time(value: str) -> str:
+    text = value.replace(" ", "").strip()
+    match = _TIME_ROUTE.match(text)
+    if not match:
+        raise ValueError(f"Ongeldige maatsoort {value!r}; gebruik bijv. 4/4.")
+    numerator, denominator = int(match.group(1)), int(match.group(2))
+    if not 1 <= numerator <= 32 or denominator not in _VALID_DENOMINATORS:
+        raise ValueError(f"Ongeldige maatsoort {value!r}.")
+    return text
+
+
+def _parse_transcribe_options(query: dict[str, list[str]]) -> dict[str, Any]:
+    tuning = _query_value(query, "tuning", "eadgbe").strip() or "eadgbe"
+    try:
+        parse_tuning(tuning)
+    except AuritabError as exc:
+        raise ValueError(exc.message) from exc
+    capo_text = _query_value(query, "capo", "0").strip() or "0"
+    try:
+        capo = int(capo_text)
+    except ValueError as exc:
+        raise ValueError(f"Ongeldige capo {capo_text!r}.") from exc
+    if not 0 <= capo <= 24:
+        raise ValueError("Capo moet tussen 0 en 24 liggen.")
+    profile = _query_value(query, "profile", "default").strip() or "default"
+    if profile not in {"default", "gypsy_jazz"}:
+        raise ValueError("Profiel moet default of gypsy_jazz zijn.")
+    return {
+        "tuning": tuning,
+        "capo": capo,
+        "bpm": _validate_bpm(_query_value(query, "bpm", "auto")),
+        "time": _validate_time(_query_value(query, "time", "4/4")),
+        "profile": profile,
+        "separate": _query_value(query, "separate", "0").strip().lower() in {"1", "true", "yes", "on"},
+    }
+
+
+def public_job(job: Job) -> dict[str, Any]:
+    result: dict[str, Any] | None = None
+    if job.result is not None:
+        raw = job.result
+        files = raw.get("files")
+        file_keys = files if isinstance(files, dict) else {}
+        result = {
+            "title": raw.get("title"),
+            "notes": raw.get("notes"),
+            "events": raw.get("events"),
+            "measures": raw.get("measures"),
+            "tempo": raw.get("tempo"),
+            "tempo_estimated": raw.get("tempo_estimated"),
+            "time_signature": raw.get("time_signature"),
+            "warnings": raw.get("warnings"),
+            "warning_messages": list(raw.get("warning_messages") or []),
+            "files": [key for key in ("json", "musicxml", "midi") if key in file_keys],
+            "has_diagnostics": bool(raw.get("diagnostics")),
+        }
+    return {
+        "id": job.id,
+        "source_name": job.source_name,
+        "status": job.status,
+        "stage": job.stage,
+        "pct": job.pct,
+        "message": job.message,
+        "events": job.events[-25:],
+        "result": result,
+        "error": job.error,
+        "created_at": job.created_at,
+        "started_at": job.started_at,
+        "finished_at": job.finished_at,
+    }
+
+
+class UiServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(
+        self,
+        runs_dir: Path,
+        *,
+        port: int = 0,
+        max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
+        command_builder: CommandBuilder | None = None,
+    ) -> None:
+        self.runs_dir = Path(runs_dir)
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        self.max_upload_bytes = int(max_upload_bytes)
+        self.token = secrets.token_urlsafe(24)
+        self.manager = JobManager(
+            self.runs_dir,
+            command_builder=command_builder or build_transcribe_command,
+        )
+        template = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        self.index_bytes = template.replace("__AURITAB_TOKEN__", html.escape(self.token, quote=True)).encode(
+            "utf-8"
+        )
+        super().__init__(("127.0.0.1", port), UiHandler)
+
+    def shutdown_jobs(self) -> None:
+        self.manager.close()
+
+
+class UiHandler(BaseHTTPRequestHandler):
+    server_version = "AuritabUI/1.0"
+    sys_version = ""
+
+    def _ui(self) -> UiServer:
+        server = self.server
+        assert isinstance(server, UiServer)
+        return server
+
+    def _send_bytes(
+        self,
+        status: HTTPStatus,
+        body: bytes,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if extra_headers:
+            for name, value in extra_headers.items():
+                self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_json(self, status: HTTPStatus, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, body, "application/json; charset=utf-8")
+
+    def _error(self, status: HTTPStatus, message: str) -> None:
+        self._send_json(status, {"error": message})
+
+    def _check_access(self, query: dict[str, list[str]], *, require_token: bool) -> bool:
+        server = self._ui()
+        if not is_local_host(self.headers.get("Host"), server.server_port):
+            self._error(HTTPStatus.FORBIDDEN, "Ongeldige Host-header.")
+            return False
+        if require_token:
+            supplied = self.headers.get("X-Auritab-Token")
+            if supplied is None:
+                supplied = _query_value(query, "token", "")
+            if not supplied or not secrets.compare_digest(supplied, server.token):
+                self._error(HTTPStatus.FORBIDDEN, "Ongeldige of ontbrekende sessietoken.")
+                return False
+        return True
+
+    def _serve_job_file(self, job: Job, kind: str) -> Path | None:
+        if job.result is None:
+            return None
+        files = job.result.get("files")
+        if not isinstance(files, dict):
+            return None
+        raw_path = files.get(kind)
+        if not isinstance(raw_path, str) or not raw_path:
+            return None
+        path = Path(raw_path).resolve()
+        try:
+            path.relative_to(job.out_dir.resolve())
+        except ValueError:
+            return None
+        return path if path.is_file() else None
+
+    def do_GET(self) -> None:
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        server = self._ui()
+
+        if path == "/":
+            if not self._check_access(query, require_token=False):
+                return
+            self._send_bytes(
+                HTTPStatus.OK,
+                server.index_bytes,
+                "text/html; charset=utf-8",
+                {"Content-Security-Policy": _UI_CSP},
+            )
+            return
+        if path in _STATIC_FILES:
+            if not self._check_access(query, require_token=False):
+                return
+            filename, content_type = _STATIC_FILES[path]
+            body = (STATIC_DIR / filename).read_bytes()
+            self._send_bytes(
+                HTTPStatus.OK,
+                body,
+                content_type,
+                {"Content-Security-Policy": _UI_CSP},
+            )
+            return
+        if path == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            return
+        if not path.startswith("/api/"):
+            self._error(HTTPStatus.NOT_FOUND, "Niet gevonden.")
+            return
+        if not self._check_access(query, require_token=True):
+            return
+
+        if path == "/api/status":
+            missing = _separation_missing()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "name": "auritab",
+                    "version": __version__,
+                    "editor_enabled": False,
+                    "capabilities": {
+                        "transcribe": True,
+                        "preview": True,
+                        "doctor": True,
+                        "separation": not missing,
+                        "separation_missing_dependencies": missing,
+                    },
+                    "max_upload_bytes": server.max_upload_bytes,
+                    "allowed_extensions": sorted(ALLOWED_AUDIO_EXTENSIONS),
+                },
+            )
+            return
+
+        if path == "/api/doctor":
+            ok, checks = run_doctor()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": ok,
+                    "checks": [
+                        {
+                            "name": check.name,
+                            "ok": check.ok,
+                            "critical": check.critical,
+                            "detail": check.detail,
+                        }
+                        for check in checks
+                    ],
+                },
+            )
+            return
+
+        if path == "/api/jobs":
+            self._send_json(
+                HTTPStatus.OK,
+                {"jobs": [public_job(job) for job in server.manager.list_jobs()]},
+            )
+            return
+
+        match = _JOB_ROUTE.match(path)
+        if match:
+            job = server.manager.get_job(match.group(1))
+            if job is None:
+                self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+                return
+            self._send_json(HTTPStatus.OK, public_job(job))
+            return
+
+        match = _JOB_PREVIEW_ROUTE.match(path)
+        if match:
+            job = server.manager.get_job(match.group(1))
+            if job is None:
+                self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+                return
+            if job.status != "completed":
+                self._error(HTTPStatus.CONFLICT, "Deze taak is nog niet klaar.")
+                return
+            score_path = self._serve_job_file(job, "json")
+            if score_path is None:
+                self._error(HTTPStatus.NOT_FOUND, "Scorebestand niet gevonden.")
+                return
+            try:
+                score = Score.load(score_path)
+                validate_score(score)
+                page = render_score_preview_html(preview_payload(score, score_path))
+            except Exception:
+                self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Score kon niet gelezen worden.")
+                return
+            self._send_bytes(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8")
+            return
+
+        match = _JOB_DOWNLOAD_ROUTE.match(path)
+        if match:
+            job = server.manager.get_job(match.group(1))
+            if job is None:
+                self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+                return
+            kind = match.group(2)
+            if kind not in _FORMATS:
+                self._error(HTTPStatus.NOT_FOUND, "Onbekend downloadformaat.")
+                return
+            if job.status != "completed":
+                self._error(HTTPStatus.CONFLICT, "Deze taak is nog niet klaar.")
+                return
+            path_file = self._serve_job_file(job, kind)
+            if path_file is None:
+                self._error(HTTPStatus.NOT_FOUND, "Uitvoerbestand niet gevonden.")
+                return
+            content_types = {
+                "json": "application/json; charset=utf-8",
+                "musicxml": "application/vnd.recordare.musicxml+xml; charset=utf-8",
+                "midi": "audio/midi",
+            }
+            filename = re.sub(r"[^A-Za-z0-9._-]+", "_", path_file.name) or f"score.{kind}"
+            self._send_bytes(
+                HTTPStatus.OK,
+                path_file.read_bytes(),
+                content_types[kind],
+                {"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return
+
+        self._error(HTTPStatus.NOT_FOUND, "Niet gevonden.")
+
+    def do_POST(self) -> None:
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if not self._check_access(query, require_token=True):
+            return
+        if path != "/api/transcribe":
+            self._error(HTTPStatus.NOT_FOUND, "Niet gevonden.")
+            return
+        self._handle_transcribe(query)
+
+    def _handle_transcribe(self, query: dict[str, list[str]]) -> None:
+        server = self._ui()
+        filename = _query_value(query, "filename", "")
+        try:
+            safe_name = validate_audio_filename(filename)
+            options = _parse_transcribe_options(query)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            self._error(HTTPStatus.LENGTH_REQUIRED, "Content-Length ontbreekt.")
+            return
+        try:
+            length = int(length_header)
+        except ValueError:
+            self._error(HTTPStatus.BAD_REQUEST, "Ongeldige Content-Length.")
+            return
+        if length <= 0:
+            self._error(HTTPStatus.BAD_REQUEST, "Leeg bestand.")
+            return
+        if length > server.max_upload_bytes:
+            self.close_connection = True
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Bestand is groter dan de uploadlimiet.")
+            return
+        incoming = server.manager.incoming_dir / f"{uuid.uuid4().hex}.upload"
+        remaining = length
+        try:
+            with incoming.open("wb") as handle:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        raise ValueError("Upload is onvolledig ontvangen.")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            job = server.manager.submit_transcribe(safe_name, incoming, options)
+        except ValueError as exc:
+            incoming.unlink(missing_ok=True)
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except Exception:
+            incoming.unlink(missing_ok=True)
+            server.manager.incoming_dir.mkdir(parents=True, exist_ok=True)
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon de transcriptie niet starten.")
+            return
+        self._send_json(HTTPStatus.ACCEPTED, public_job(job))
+
+    def do_DELETE(self) -> None:
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if not self._check_access(query, require_token=True):
+            return
+        match = _JOB_ROUTE.match(parsed.path)
+        if not match:
+            self._error(HTTPStatus.NOT_FOUND, "Niet gevonden.")
+            return
+        server = self._ui()
+        job = server.manager.get_job(match.group(1))
+        if job is None:
+            self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+            return
+        if job.status not in {"queued", "running"}:
+            self._error(HTTPStatus.CONFLICT, "Deze taak is al afgerond of geannuleerd.")
+            return
+        cancelled = server.manager.cancel_job(job.id)
+        assert cancelled is not None
+        self._send_json(HTTPStatus.OK, public_job(cancelled))
+
+    def _method_not_allowed(self) -> None:
+        self._error(HTTPStatus.METHOD_NOT_ALLOWED, "Methode niet toegestaan.")
+
+    def do_PUT(self) -> None:
+        self._method_not_allowed()
+
+    def do_PATCH(self) -> None:
+        self._method_not_allowed()
+
+    def do_OPTIONS(self) -> None:
+        self._method_not_allowed()
+
+    def do_HEAD(self) -> None:
+        self._method_not_allowed()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
