@@ -106,7 +106,7 @@ Wat de werkbank nu doet (UI-1 en UI-2):
 - voortgang per stage volgen en een wachtende of lopende taak annuleren;
 - het resultaat bekijken (noten, events, maten, tempo, waarschuwingen), de read-only tabpreview openen
   en JSON, MusicXML en MIDI downloaden;
-- de omgevingscontrole (`auritab doctor`) bekijken;
+- de omgevingscontrole (`auritab doctor`, via `/api/doctor`) bekijken;
 - voor een taak met diagnostics een **diagnose**-paneel: per-stage noten/counts, afgewezen noten,
   het gebeurtenislog per stage en audio-/parameterinfo (alleen-lezen);
 - een transcriptie tegen een referentie-CSV evalueren: kies een stage (`raw_notes`, `cleaned_notes`,
@@ -114,6 +114,10 @@ Wat de werkbank nu doet (UI-1 en UI-2):
   `offset_s`, `string`, `fret`) en kies de onset-toleranties in ms (standaard 10, 25, 50). De
   evaluatie hergebruikt de bestaande timing/pitch-metrics. Dit vereist de extra `evaluation`
   (`scipy`; `mir_eval` is optioneel).
+
+De in de werkbank zichtbare "testfuncties" zijn: `doctor` (`/api/doctor`), de
+diagnostics-viewer (per-stage diagnose-bestanden van een taak) en `eval` (timing/pitch tegen een
+referentie-CSV). `sweep`, `ablate` en de referentietools volgen in UI-3.
 
 Bewust **geen editor**: score-editing gebeurt in OxiTab (of via de CLI). De server luistert alleen op
 `127.0.0.1`, controleert de `Host`-header en vereist een sessietoken dat bij het laden van de pagina

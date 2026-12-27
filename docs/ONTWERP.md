@@ -218,8 +218,9 @@ Stdout is **NDJSON**, één object per regel:
   `python -m auritab transcribe ... --progress ndjson --diagnostics` via één achtergrondworker met
   wachtrij; annuleren beëindigt het subproces. De standaardmap is `~/.auritab/ui-runs`.
 - **Fasering**: UI-1 (nu) = transcriptie, voortgang, resultaat, read-only preview, downloads en
-  `doctor`; UI-2 (nu) = diagnostics-viewer en `eval`; UI-3 = `sweep`, `ablate` en referentietools.
-  Daarna een dunne OxiGuitar-plugin bovenop hetzelfde NDJSON-contract.
+  `doctor`; UI-2 (nu) = diagnostics-viewer en `eval` (de zichtbare testfuncties: `doctor`,
+  diagnostics en `eval`); UI-3 = `sweep`, `ablate` en referentietools. Daarna
+  een dunne OxiGuitar-plugin bovenop hetzelfde NDJSON-contract.
 
 ## 6. OxiGuitar-plugin
 
