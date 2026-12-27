@@ -364,8 +364,9 @@ C:\Projecten\Auritab\
 
 - Alleen monofone melodieën getest; akkoordgroepering en fret-DP zijn voorbereid en met unit-tests
   gedekt, maar nog niet op echte akkoorden/distortion gemeten.
-- `--separate` (Demucs) bestaat als vlag maar geeft `E_NOT_IMPLEMENTED` (exit 4); standaard is dus
-  (nog) geen bronseparatie. Demucs + torch volgen in M2.
+- `--separate` (Demucs `htdemucs_6s`) is geïmplementeerd als optionele stage achter de extra
+  `separation` (Demucs + PyTorch, niet in de kerninstallatie). Zonder die extra geeft de vlag een
+  `E_MODEL`-fout met installatiehint; de modelgewichten worden niet meegeleverd.
 - Nog geen caching, geen `auritab eval`, geen Rust-plugin.
 - `--format` is een kommagescheiden lijst (i.p.v. één waarde).
 - Kwantisatie ankerpunten op de eerste noot (opmaat wordt niet herkend) en gebruikt een vast

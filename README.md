@@ -8,7 +8,7 @@ een score die je kunt openen in OxiGuitar, Guitar Pro, MuseScore of je DAW.
 
 > Status: **v0.1 (MVP, monofoon)** — de pijplijn `audio → noten → fretten → ritme → JSON/MusicXML/MIDI`
 > werkt via de commandoregel en is getest op gesynthetiseerde gitaarfixtures. Nog niet getest op
-> echte opnames. Bronseparatie (Demucs) en de OxiGuitar-plugin volgen.
+> echte opnames. Bronseparatie (Demucs) is optioneel beschikbaar; de OxiGuitar-plugin volgt.
 
 ## Wat werkt er nu?
 
@@ -18,6 +18,8 @@ een score die je kunt openen in OxiGuitar, Guitar Pro, MuseScore of je DAW.
 - **Ritme**: tempo automatisch schatten (librosa) of `--bpm` opgeven; kwantisatie op een 16e-raster.
 - **Tab**: snaar/fret-toewijzing met Viterbi (handpositie, fretspanne, open snaren), stemmingen en capo.
 - **Uitvoer**: `auritab.score/1`-JSON, MusicXML 4.0 (tab-staff) en MIDI (type 1).
+- **Bronseparatie (optioneel)**: `--separate` isoleert eerst de gitaarstem met Demucs
+  `htdemucs_6s`; alleen beschikbaar na installatie van de extra `separation`.
 - **CLI**: `transcribe`, `export` en `doctor`, met NDJSON-voortgang voor de latere plugin.
 
 ## Installatie (Windows)
@@ -36,6 +38,17 @@ uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
 
 `ffmpeg` hoeft niet apart geïnstalleerd te worden: Auritab gebruikt de gebundelde binary van
 `imageio-ffmpeg`. Het transcriptiemodel (Basic Pitch) wordt meegeleverd in het Python-pakket.
+
+Optionele bronseparatie (`--separate`) installeer je met de extra `separation` (Demucs + PyTorch):
+
+```powershell
+uv pip install --python .venv\Scripts\python.exe -e ".[separation]"
+```
+
+Let op: dit is een zware extra en de modelgewichten worden niet meegeleverd; Demucs haalt ze bij
+de eerste `--separate`-run op. De Demucs-code is MIT, maar de licentie van de pretrained
+gewichten is onduidelijk en voor de zesbronvariant `htdemucs_6s` vermoedelijk niet-commercieel
+(CC-NC-BY volgens de upstream-README). Ze vallen dus niet onder de MIT-licentie van Auritab.
 
 ## Snel starten
 
@@ -58,7 +71,7 @@ auritab transcribe <audio> [--out-dir DIR] [--format json,musicxml,midi]
                    [--name BESTANDSNAAM] [--progress ndjson] [--workdir DIR]
                    [--min-amplitude 0.10] [--max-fret 22] [--max-span 4]
                    [--onset-threshold 0.5] [--frame-threshold 0.3] [--min-note-ms 127.7]
-                   [--separate]   # fase M2; geeft nu nog E_NOT_IMPLEMENTED
+                   [--separate]   # gitaarstem isoleren met Demucs (extra 'separation')
 auritab export <score.atab.json> --format musicxml|midi --out <bestand>
 auritab doctor
 ```
@@ -71,8 +84,8 @@ Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
 
 ## Wat Auritab (nog) niet doet
 
-- **Bronseparatie** (gitaar uit een volledige mix halen) komt in M2. Voor nu: gebruik een
-  opname waarin alleen gitaar te horen is (`--separate` is nog niet beschikbaar).
+- **Bronseparatie** (`--separate`, Demucs) is optioneel en alleen beschikbaar met de extra
+  `separation`; de kwaliteit op echte mixes is nog niet gevalideerd.
 - **Alleen monofone melodieën zijn getest**; akkoorden en distortion zijn nog niet op echte
   opnames gemeten.
 - **Technieken** zoals bends, slides, hammer-ons en palm mutes worden nog niet genoteerd.

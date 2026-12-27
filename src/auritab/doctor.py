@@ -23,7 +23,7 @@ _REQUIRED_MODULES = (
     "basic_pitch",
     "imageio_ffmpeg",
 )
-_OPTIONAL_MODULES = ("onnxruntime", "tensorflow")
+_OPTIONAL_MODULES = ("onnxruntime", "tensorflow", "torch", "demucs")
 
 
 @dataclass(slots=True)

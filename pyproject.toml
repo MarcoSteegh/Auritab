@@ -49,6 +49,11 @@ reference = [
 test-pdf = [
   "reportlab>=4.0",
 ]
+# Optionele bronseparatie (--separate). De pretrained Demucs-gewichten vallen niet
+# onder de MIT-licentie van dit project; zie README en de stage-docstring.
+separation = [
+  "demucs>=4.1,<5",
+]
 
 [project.scripts]
 auritab = "auritab.cli:main"

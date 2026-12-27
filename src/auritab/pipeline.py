@@ -28,6 +28,7 @@ from auritab.stages.rhythm import (
     group_and_quantize,
     ticks_per_measure,
 )
+from auritab.stages.separate import separate_guitar_stem
 from auritab.stages.transcribe import (
     ONSET_ASSIST_SELECTIONS,
     ONSET_ASSIST_SELECTIONS_TEXT,
@@ -48,8 +49,10 @@ def _write_empty_diagnostics(
     *,
     raw_notes: list[Any] | None = None,
     cleaned_notes: list[Any] | None = None,
+    separation: dict[str, Any] | None = None,
 ) -> Path:
     empty_parameters = {
+        "separate": options.separate,
         "minimum_note_length_ms": options.minimum_note_length_ms,
         "onset_threshold": options.onset_threshold,
         "frame_threshold": options.frame_threshold,
@@ -78,6 +81,7 @@ def _write_empty_diagnostics(
             "audio_path": str(source.resolve()),
             "audio_sha256": hashlib.sha256(input_path.read_bytes()).hexdigest() if input_path else None,
             "parameters": {**empty_parameters, "profile": options.profile},
+            "separation": separation,
             "status": "no_events",
         },
         audio_metadata=audio_metadata,
@@ -205,11 +209,6 @@ def transcribe(
     source = Path(audio_path)
     if not source.exists():
         raise AuritabError("E_INPUT", f"Bestand bestaat niet: {source}")
-    if options.separate:
-        raise AuritabError(
-            "E_NOT_IMPLEMENTED",
-            "Bronseparatie (Demucs) komt in fase M2; gebruik een opname met alleen gitaar.",
-        )
 
     owns_workdir = options.workdir is None
     workdir = Path(tempfile.mkdtemp(prefix="auritab-")) if options.workdir is None else Path(options.workdir)
@@ -222,17 +221,38 @@ def transcribe(
         timings[name] = round(now - since, 3)
         return now
 
+    separation_metadata: dict[str, Any] | None = None
+    separation_warnings: list[dict] = []
+    ingest_source = source
     try:
+        if options.separate:
+            emit("separate", 0.01, "Gitaarstem isoleren...")
+            t = time.perf_counter()
+            separation = separate_guitar_stem(source, workdir)
+            ingest_source = separation.stem_path
+            separation_metadata = separation.metadata
+            t = mark("separate", t)
+            if float(separation_metadata.get("stem_peak_amplitude", 1.0)) < 1e-4:
+                separation_warnings.append(
+                    {
+                        "kind": "separation_silent",
+                        "message": (
+                            "De geisoleerde gitaarstem is vrijwel stil; de mix bevat mogelijk geen "
+                            "gitaar of Demucs kon de stem niet isoleren."
+                        ),
+                    }
+                )
+
         # 0. Ingest
         emit("ingest", 0.02, "Audio inladen...")
         t = time.perf_counter()
         ingested = ingest(
-            source,
+            ingest_source,
             workdir,
             sample_rate=options.sample_rate,
             max_duration_s=options.max_duration_s,
         )
-        warnings: list[dict] = list(ingested.warnings)
+        warnings: list[dict] = list(ingested.warnings) + separation_warnings
         t = mark("ingest", t)
 
         # 1. Notendetectie. Basic Pitch times are relative to padded model audio.
@@ -272,7 +292,13 @@ def transcribe(
         if not raw_notes:
             if options.diagnostics:
                 _write_empty_diagnostics(
-                    workdir, source, ingested.audio_metadata, options, history, input_path=source
+                    workdir,
+                    source,
+                    ingested.audio_metadata,
+                    options,
+                    history,
+                    input_path=source,
+                    separation=separation_metadata,
                 )
             raise AuritabError("E_NO_NOTES", "Geen noten gevonden in de opname.")
 
@@ -301,6 +327,7 @@ def transcribe(
                     input_path=source,
                     raw_notes=raw_notes,
                     cleaned_notes=notes,
+                    separation=separation_metadata,
                 )
             raise AuritabError("E_NO_NOTES", "Geen bruikbare noten over na opschonen.")
 
@@ -361,6 +388,7 @@ def transcribe(
         if options.diagnostics or options.save_model_output or options.config_path:
             audio_hash = hashlib.sha256(source.read_bytes()).hexdigest()
             config = {
+                "separate": options.separate,
                 "tuning": ",".join(options.tuning.note_names()),
                 "capo": options.capo,
                 "minimum_note_length_ms": options.minimum_note_length_ms,
@@ -502,6 +530,7 @@ def transcribe(
                     "tempo_bpm": tempo,
                     "tempo_estimated": tempo_estimated,
                     "parameters": config,
+                    "separation": separation_metadata,
                     "basic_pitch_model_output": "model_activations.npz"
                     if options.save_model_output
                     else None,

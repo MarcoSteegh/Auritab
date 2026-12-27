@@ -2020,7 +2020,10 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument(
         "--separate",
         action="store_true",
-        help="Gitaar uit mix isoleren (fase M2; nog niet beschikbaar)",
+        help=(
+            "Isoleer eerst de gitaarstem met Demucs htdemucs_6s "
+            "(optionele extra 'separation'; modelgewichten niet meegeleverd)"
+        ),
     )
     t.add_argument(
         "--profile",

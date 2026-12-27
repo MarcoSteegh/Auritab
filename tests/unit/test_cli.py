@@ -1,5 +1,6 @@
 import http.client
 import json
+import sys
 import threading
 from pathlib import Path
 from typing import Any
@@ -383,13 +384,18 @@ def test_ndjson_error_for_invalid_tuning(tmp_path, capsys):
     }
 
 
-def test_separate_is_not_implemented_yet(tmp_path, capsys):
+def test_separate_without_optional_extra_reports_missing_dependency(tmp_path, capsys, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "demucs", None)
+    monkeypatch.setitem(sys.modules, "demucs.api", None)
     audio = tmp_path / "leeg.wav"
     audio.write_bytes(b"")
     rc = main(["transcribe", str(audio), "--separate", "--progress", "ndjson"])
-    assert rc == 4
+    assert rc == 3
     messages = ndjson_lines(capsys.readouterr().out)
-    assert messages[-1]["code"] == "E_NOT_IMPLEMENTED"
+    assert messages[-1]["type"] == "error"
+    assert messages[-1]["code"] == "E_MODEL"
+    assert "separation" in messages[-1]["message"]
 
 
 def test_invalid_capo_gives_arg_error(tmp_path, capsys):
