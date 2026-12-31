@@ -19,8 +19,12 @@ from auritab.ui import server as server_module
 from auritab.ui.jobs import (
     Job,
     JobManager,
+    build_ablate_command,
+    build_sweep_command,
     build_transcribe_command,
     validate_audio_filename,
+    validate_experiment_kind,
+    validate_experiment_reference_filename,
 )
 from auritab.ui.server import UiServer, _parse_transcribe_options, public_job
 
@@ -1209,3 +1213,171 @@ def test_ui_cli_starts_server_and_reports_errors(tmp_path, monkeypatch, capsys):
     assert rc == 1
     assert "E_UI" in err
     assert "adres in gebruik" in err
+
+
+def test_validate_experiment_kind_and_reference_filename():
+    assert validate_experiment_kind("sweep") == "sweep"
+    assert validate_experiment_kind("ablate") == "ablate"
+    with pytest.raises(ValueError):
+        validate_experiment_kind("nope")
+    assert validate_experiment_reference_filename("ref.csv", "sweep") == "ref.csv"
+    assert validate_experiment_reference_filename("dir/ref.json", "ablate") == "ref.json"
+    with pytest.raises(ValueError):
+        validate_experiment_reference_filename("ref.txt", "sweep")
+    with pytest.raises(ValueError):
+        validate_experiment_reference_filename("ref.json", "sweep")
+
+
+def test_build_sweep_command_defaults_and_options(tmp_path):
+    input_path = tmp_path / "a.wav"
+    out_dir = tmp_path / "out"
+    workdir = tmp_path / "work"
+    reference = tmp_path / "ref.csv"
+    options = {"reference_path": reference, "config": None, "no_cache": False, "no_interactions": False}
+    command = build_sweep_command("job", input_path, out_dir, workdir, options)
+    assert command == [
+        sys.executable,
+        "-m",
+        "auritab",
+        "sweep",
+        "--audio",
+        str(input_path),
+        "--reference",
+        str(reference),
+        "--output",
+        str(out_dir / "sweep.json"),
+    ]
+    options = {
+        "reference_path": reference,
+        "config": tmp_path / "cfg.json",
+        "no_cache": True,
+        "no_interactions": True,
+    }
+    command = build_sweep_command("job", input_path, out_dir, workdir, options)
+    assert "--config" in command
+    assert str(tmp_path / "cfg.json") in command
+    assert "--no-cache" in command
+    assert "--no-interactions" in command
+
+
+def test_build_ablate_command_defaults_and_options(tmp_path):
+    input_path = tmp_path / "a.wav"
+    out_dir = tmp_path / "out"
+    workdir = tmp_path / "work"
+    reference = tmp_path / "ref.json"
+    options = {
+        "reference_path": reference,
+        "bpm": 180.0,
+        "passage_start_s": 0.0,
+        "passage_end_s": 4.2,
+        "model_output_cache": None,
+    }
+    command = build_ablate_command("job", input_path, out_dir, workdir, options)
+    assert command == [
+        sys.executable,
+        "-m",
+        "auritab",
+        "ablate",
+        "--audio",
+        str(input_path),
+        "--reference",
+        str(reference),
+        "--output-dir",
+        str(out_dir),
+        "--bpm=180.0",
+        "--passage-start-s=0.0",
+        "--passage-end-s=4.2",
+    ]
+    options = {
+        "reference_path": reference,
+        "bpm": 200.0,
+        "passage_start_s": 1.0,
+        "passage_end_s": 2.0,
+        "model_output_cache": tmp_path / "cache.npz",
+    }
+    command = build_ablate_command("job", input_path, out_dir, workdir, options)
+    assert "--bpm=200.0" in command
+    assert "--passage-start-s=1.0" in command
+    assert "--passage-end-s=2.0" in command
+    assert "--model-output-cache" in command
+    assert str(tmp_path / "cache.npz") in command
+
+
+def test_ui_experiment_audio_rejects_invalid_kind_and_filename(tmp_path):
+    with _running_server(tmp_path) as server:
+        port = server.server_port
+        token = server.token
+        status, _headers, _payload = _request_json(
+            port, "POST", "/api/experiments/audio?kind=nope&filename=a.wav", token=token, body=b"x"
+        )
+        assert status == 400
+        status, _headers, _payload = _request_json(
+            port, "POST", "/api/experiments/audio?kind=sweep&filename=ref.txt", token=token, body=b"x"
+        )
+        assert status == 400
+
+
+def test_ui_experiment_sweep_flow(tmp_path):
+    with _running_server(tmp_path) as server:
+        port = server.server_port
+        token = server.token
+        status, _headers, job = _request_json(
+            port,
+            "POST",
+            "/api/experiments/audio?kind=sweep&filename=melodie.wav",
+            token=token,
+            body=b"RIFF-fake-audio-bytes",
+        )
+        assert status == 202
+        job_id = job["id"]
+        assert job["status"] == "queued"
+        assert job["source_name"] == "melodie.wav"
+
+        status, _headers, _payload = _request_json(
+            port,
+            "POST",
+            f"/api/experiments/reference?kind=ablate&filename=ref.json&job={job_id}",
+            token=token,
+            body=b"{}",
+        )
+        assert status == 409
+
+        status, _headers, _payload = _request_json(
+            port,
+            "POST",
+            f"/api/experiments/reference?kind=sweep&filename=ref.txt&job={job_id}",
+            token=token,
+            body=b"a,b\n1,2\n",
+        )
+        assert status == 400
+
+        status, _headers, _payload = _request_json(
+            port,
+            "POST",
+            "/api/experiments/reference?kind=sweep&filename=ref.csv&job=000000000000",
+            token=token,
+            body=b"onset_s,offset_s,midi_pitch\n",
+        )
+        assert status == 404
+
+        status, _headers, _payload = _request_json(
+            port,
+            "POST",
+            f"/api/experiments/reference?kind=sweep&filename=ref.csv&job={job_id}",
+            token=token,
+            body=b"onset_s,offset_s,midi_pitch\n0.0,0.5,64\n",
+        )
+        assert status == 200
+
+        job_state = server.manager.get_job(job_id)
+        assert job_state is not None
+        assert (job_state.workdir / "reference.csv").is_file()
+
+        def is_done():
+            _status, _headers, payload = _request_json(port, "GET", f"/api/jobs/{job_id}", token=token)
+            return payload["status"] == "completed"
+
+        _wait_until(is_done)
+        status, _headers, payload = _request_json(port, "GET", f"/api/jobs/{job_id}", token=token)
+        assert status == 200
+        assert payload["status"] == "completed"

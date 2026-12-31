@@ -18,6 +18,10 @@
     evalFile: null,
     evalBusy: false,
     evalResult: null,
+    experimentAudioFile: null,
+    experimentReferenceFile: null,
+    experimentBusy: false,
+    experimentJobId: null,
     file: null,
     uploading: false,
     pollTimer: null,
@@ -355,6 +359,14 @@
     const submitBtn = $("evalSubmitBtn");
     submitBtn.disabled = false;
     submitBtn.textContent = "Evalueer";
+    $("experimentAudio").value = "";
+    $("experimentReference").value = "";
+    state.experimentAudioFile = null;
+    state.experimentReferenceFile = null;
+    state.experimentJobId = null;
+    $("experimentAudioName").textContent = "Geen bestand gekozen";
+    $("experimentReferenceName").textContent = "Geen bestand gekozen";
+    $("experimentReferenceRow").hidden = true;
   }
 
   function renderDiagnostics(job) {
@@ -695,6 +707,86 @@
     $("evalForm").addEventListener("submit", submitEval);
   }
 
+  function bindExperimentUi() {
+    $("experimentReference").setAttribute(
+      "accept",
+      $("experimentKind").value === "sweep" ? ".csv" : ".json",
+    );
+    $("experimentChooseAudio").addEventListener("click", () => {
+      $("experimentAudio").click();
+    });
+    $("experimentChooseReference").addEventListener("click", () => {
+      $("experimentReference").click();
+    });
+    $("experimentAudio").addEventListener("change", () => {
+      state.experimentAudioFile =
+        $("experimentAudio").files && $("experimentAudio").files.length ? $("experimentAudio").files[0] : null;
+      $("experimentAudioName").textContent = state.experimentAudioFile
+        ? `${state.experimentAudioFile.name} (${formatBytes(state.experimentAudioFile.size)})`
+        : "Geen bestand gekozen";
+      $("experimentReferenceRow").hidden = false;
+    });
+    $("experimentReference").addEventListener("change", () => {
+      state.experimentReferenceFile =
+        $("experimentReference").files && $("experimentReference").files.length ? $("experimentReference").files[0] : null;
+      $("experimentReferenceName").textContent = state.experimentReferenceFile
+        ? `${state.experimentReferenceFile.name} (${formatBytes(state.experimentReferenceFile.size)})`
+        : "Geen bestand gekozen";
+      $("experimentReferenceRow").hidden = false;
+    });
+    $("experimentKind").addEventListener("change", () => {
+      $("experimentReference").setAttribute(
+        "accept",
+        $("experimentKind").value === "sweep" ? ".csv" : ".json",
+      );
+    });
+    $("experimentForm").addEventListener("submit", submitExperiment);
+  }
+
+  async function submitExperiment(event) {
+    event.preventDefault();
+    if (state.experimentBusy) return;
+    const kind = $("experimentKind").value;
+    const audioFile = state.experimentAudioFile;
+    if (!audioFile) {
+      $("experimentError").textContent = "Kies eerst een audio-bestand.";
+      return;
+    }
+    if (!state.experimentReferenceFile) {
+      $("experimentError").textContent = "Kies eerst een referentie-bestand.";
+      return;
+    }
+    const button = $("experimentSubmitBtn");
+    state.experimentBusy = true;
+    button.disabled = true;
+    button.textContent = "Starten...";
+    $("experimentError").textContent = "";
+    try {
+      const audioParams = new URLSearchParams({ kind, filename: audioFile.name });
+      const job = await api(`/api/experiments/audio?${audioParams.toString()}`, {
+        method: "POST",
+        body: audioFile,
+      });
+      state.experimentJobId = job.id;
+      const refParams = new URLSearchParams({
+        kind,
+        filename: state.experimentReferenceFile.name,
+        job: job.id,
+      });
+      await api(`/api/experiments/reference?${refParams.toString()}`, {
+        method: "POST",
+        body: state.experimentReferenceFile,
+      });
+      $("experimentError").textContent = "";
+    } catch (err) {
+      $("experimentError").textContent = err.message || String(err);
+    } finally {
+      state.experimentBusy = false;
+      button.disabled = false;
+      button.textContent = "Start";
+    }
+  }
+
   function renderProgress(job) {
     const panel = $("jobProgress");
     const active = job.status === "queued" || job.status === "running";
@@ -991,6 +1083,7 @@
     $("cancelBtn").addEventListener("click", cancelSelected);
     $("refreshDoctor").addEventListener("click", loadDoctor);
     bindDiagnosticsUi();
+    bindExperimentUi();
     $("togglePreviewBtn").addEventListener("click", () => {
       const job = currentJob();
       if (!job || job.status !== "completed") return;

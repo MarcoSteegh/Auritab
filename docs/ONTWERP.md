@@ -208,6 +208,10 @@ Stdout is **NDJSON**, één object per regel:
   `GET /api/jobs/<id>/diagnostics` (samenvatting van de per-stage diagnostics) en
   `POST /api/jobs/<id>/eval` (referentie-CSV als body, `stage`, `filename` en `onset_tolerance_ms`
   als queryparameters; resultaat inclusief de bestaande timing/pitch-metrics).
+  Daarnaast `POST /api/experiments/audio?kind=sweep|ablate&filename=...` (ruwe audiobytes als body;
+  maakt een experimenttaak aan die wacht op de referentie) en
+  `POST /api/experiments/reference?kind=...&filename=...&job=<id>` (referentie als body; CSV voor
+  sweep, JSON voor ablate).
 - **Veiligheid**: bindt uitsluitend op `127.0.0.1`, controleert de `Host`-header, vereist een
   willekeurige sessietoken (`X-Auritab-Token` of `?token=`), gebruikt eenzelfde-origin CSP, geen
   CORS, exacte routes zonder padparameters, een uploadlimiet (300 MB; 5 MB voor de referentie-CSV)
@@ -216,10 +220,14 @@ Stdout is **NDJSON**, één object per regel:
   OxiTab of met `auritab score edit`.
 - **Uitvoering**: elke taak krijgt `<runs-dir>/<job-id>/{input,out,work}` en draait als subproces
   `python -m auritab transcribe ... --progress ndjson --diagnostics` via één achtergrondworker met
-  wachtrij; annuleren beëindigt het subproces. De standaardmap is `~/.auritab/ui-runs`.
+  wachtrij; annuleren beëindigt het subproces. Experimenttaken (`sweep`, `ablate`) krijgen hetzelfde
+  jobmap en wachten op de referentie; daarna draaien ze als `python -m auritab sweep|ablate ...`
+  (geen NDJSON-contract; stdout-regels worden als log-events geretourneerd).
+  De standaardmap is `~/.auritab/ui-runs`.
 - **Fasering**: UI-1 (nu) = transcriptie, voortgang, resultaat, read-only preview, downloads en
   `doctor`; UI-2 (nu) = diagnostics-viewer en `eval` (de zichtbare testfuncties: `doctor`,
-  diagnostics en `eval`); UI-3 = `sweep`, `ablate` en referentietools. Daarna
+  diagnostics, `eval` en de sweep/ablate-experimenten); UI-3b = `sweep`, `ablate` en referentietools.
+  Daarna
   een dunne OxiGuitar-plugin bovenop hetzelfde NDJSON-contract.
 
 ## 6. OxiGuitar-plugin
@@ -338,8 +346,8 @@ C:\Projecten\Auritab\
 | **M5 Extra's** | video/frethand (MediaPipe), LLM-reviewlaag, `.gp`-export, alphaTab-webeditor, TuxGuitar-bridge | optioneel | later |
 
 Naast de M-fasen is de lokale webwerkbank (`auritab ui`) geïmplementeerd: transcriptie, voortgang,
-read-only preview, downloads, `doctor`, diagnostics-viewer en `eval`; geen editor. UI-3
-(`sweep`, `ablate`, referentietools) volgt.
+read-only preview, downloads, `doctor`, diagnostics-viewer, `eval` en de sweep/ablate-experimenten
+(sweep en ablate); geen editor. De referentietools volgen.
 
 ## 12. Definition of Done voor v1.0
 

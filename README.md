@@ -113,17 +113,21 @@ Wat de werkbank nu doet (UI-1 en UI-2):
   `quantized_notes`, `assigned_notes`), upload een CSV met `onset_s` en `midi_pitch` (optioneel
   `offset_s`, `string`, `fret`) en kies de onset-toleranties in ms (standaard 10, 25, 50). De
   evaluatie hergebruikt de bestaande timing/pitch-metrics. Dit vereist de extra `evaluation`
-  (`scipy`; `mir_eval` is optioneel).
+  (`scipy`; `mir_eval` is optioneel);
+- **sweep en ablate** via de "Sweep / Ablate"-kaart: kies `sweep` (audio + referentie-CSV) of
+  `ablate` (audio + referentie-JSON). Het audio wordt eerst geüpload (een taak die wacht op de
+  referentie); daarna wordt de referentie met het job-id meegegeven. De taken draaien via de bestaande
+  CLI-commando's en zijn geen NDJSON-jobs.
 
 De in de werkbank zichtbare "testfuncties" zijn: `doctor` (`/api/doctor`), de
-diagnostics-viewer (per-stage diagnose-bestanden van een taak) en `eval` (timing/pitch tegen een
-referentie-CSV). `sweep`, `ablate` en de referentietools volgen in UI-3.
+diagnostics-viewer (per-stage diagnose-bestanden van een taak), `eval` (timing/pitch tegen een
+referentie-CSV) en de sweep/ablate-experimenten. De referentietools volgen in UI-3.
 
 Bewust **geen editor**: score-editing gebeurt in OxiTab (of via de CLI). De server luistert alleen op
 `127.0.0.1`, controleert de `Host`-header en vereist een sessietoken dat bij het laden van de pagina
 wordt meegegeven. Elke taak krijgt een eigen map onder `--runs-dir` (standaard
 `%USERPROFILE%\.auritab\ui-runs`, met invoer, uitvoer, werkmap en `stderr.log`); die mappen worden
-niet automatisch opgeruimd. Nog niet in de UI: sweep-rapporten en de OxiGuitar-integratie (UI-3
+niet automatisch opgeruimd. Nog niet in de UI: de OxiGuitar-integratie (UI-3
 en latere stappen). Evaluatie zonder scipy geeft in de UI een melding dat de extra `evaluation`
 ontbreekt.
 

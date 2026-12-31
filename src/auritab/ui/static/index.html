@@ -96,6 +96,39 @@
       </form>
     </section>
 
+    <section class="card" id="experimentCard" aria-labelledby="experimentHeading">
+      <div class="card-head">
+        <h2 id="experimentHeading">Sweep / Ablate</h2>
+        <p class="muted">Kies een experiment: sweep (audio + referentie-CSV) of ablate (audio + referentie-JSON).
+          Het audio wordt eerst geüpload; de taak wacht op de referentie.</p>
+      </div>
+      <form id="experimentForm" novalidate>
+        <div class="form-grid">
+          <label class="field">
+            <span>Experiment</span>
+            <select id="experimentKind">
+              <option value="sweep">sweep</option>
+              <option value="ablate">ablate</option>
+            </select>
+          </label>
+        </div>
+        <div class="eval-row">
+          <input type="file" id="experimentAudio" accept=".wav,.mp3,.flac,.m4a,.ogg,.opus,.aiff,.aif,.mp4,.webm,.mkv,.mov,.wma" hidden>
+          <button type="button" class="secondary" id="experimentChooseAudio">Kies audio</button>
+          <span class="muted small" id="experimentAudioName">Geen bestand gekozen</span>
+        </div>
+        <div id="experimentReferenceRow" hidden>
+          <input type="file" id="experimentReference" accept="">
+          <button type="button" class="secondary" id="experimentChooseReference">Kies referentie</button>
+          <span class="muted small" id="experimentReferenceName">Geen bestand gekozen</span>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="experimentSubmitBtn">Start</button>
+          <span class="form-error" id="experimentError" role="alert"></span>
+        </div>
+      </form>
+    </section>
+
     <div class="workbench">
       <section class="card jobs-card" aria-labelledby="jobsHeading">
         <div class="card-head">

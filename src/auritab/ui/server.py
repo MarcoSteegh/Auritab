@@ -38,8 +38,10 @@ from auritab.ui.jobs import (
     CommandBuilder,
     Job,
     JobManager,
-    build_transcribe_command,
+    default_command_builder,
     validate_audio_filename,
+    validate_experiment_kind,
+    validate_experiment_reference_filename,
 )
 from auritab.ui.preview import is_local_host, preview_payload, render_score_preview_html
 from auritab.util.tuning import parse_tuning
@@ -191,7 +193,7 @@ class UiServer(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(24)
         self.manager = JobManager(
             self.runs_dir,
-            command_builder=command_builder or build_transcribe_command,
+            command_builder=command_builder or default_command_builder,
         )
         template = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         self.index_bytes = template.replace("__AURITAB_TOKEN__", html.escape(self.token, quote=True)).encode(
@@ -456,6 +458,12 @@ class UiHandler(BaseHTTPRequestHandler):
         if path == "/api/transcribe":
             self._handle_transcribe(query)
             return
+        if path == "/api/experiments/audio":
+            self._handle_experiment_audio(query)
+            return
+        if path == "/api/experiments/reference":
+            self._handle_experiment_reference(query)
+            return
         match = _JOB_EVAL_ROUTE.match(path)
         if match:
             self._handle_eval(match.group(1), query)
@@ -508,6 +516,132 @@ class UiHandler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon de transcriptie niet starten.")
             return
         self._send_json(HTTPStatus.ACCEPTED, public_job(job))
+
+    def _handle_experiment_audio(self, query: dict[str, list[str]]) -> None:
+        server = self._ui()
+        kind = _query_value(query, "kind", "")
+        try:
+            validate_experiment_kind(kind)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        filename = _query_value(query, "filename", "")
+        try:
+            validate_audio_filename(filename)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            self._error(HTTPStatus.LENGTH_REQUIRED, "Content-Length ontbreekt.")
+            return
+        try:
+            length = int(length_header)
+        except ValueError:
+            self._error(HTTPStatus.BAD_REQUEST, "Ongeldige Content-Length.")
+            return
+        if length <= 0:
+            self._error(HTTPStatus.BAD_REQUEST, "Leeg bestand.")
+            return
+        if length > server.max_upload_bytes:
+            self.close_connection = True
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Bestand is groter dan de uploadlimiet.")
+            return
+        incoming = server.manager.incoming_dir / f"{uuid.uuid4().hex}.upload"
+        remaining = length
+        try:
+            with incoming.open("wb") as handle:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        raise ValueError("Upload is onvolledig ontvangen.")
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+            job = server.manager.submit_experiment(kind, filename, incoming, None)
+        except ValueError as exc:
+            incoming.unlink(missing_ok=True)
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except Exception:
+            incoming.unlink(missing_ok=True)
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon het experiment niet starten.")
+            return
+        self._send_json(HTTPStatus.ACCEPTED, public_job(job))
+
+    def _handle_experiment_reference(self, query: dict[str, list[str]]) -> None:
+        server = self._ui()
+        kind = _query_value(query, "kind", "")
+        try:
+            validate_experiment_kind(kind)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        job_id = _query_value(query, "job", "")
+        if not re.fullmatch(r"[0-9a-f]{12}", job_id or ""):
+            self._error(HTTPStatus.BAD_REQUEST, "Ongeldige of ontbrekende job-id.")
+            return
+        filename = _query_value(query, "filename", "")
+        try:
+            validate_experiment_reference_filename(filename, kind)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        job = server.manager.get_job(job_id)
+        if job is None:
+            self._error(HTTPStatus.NOT_FOUND, "Taak niet gevonden.")
+            return
+        if job.experiment_kind != kind:
+            self._error(HTTPStatus.CONFLICT, f"Deze taak is geen {kind}-experiment.")
+            return
+        if job.status != "queued":
+            self._error(HTTPStatus.CONFLICT, "Deze taak is al gestart.")
+            return
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            self._error(HTTPStatus.LENGTH_REQUIRED, "Content-Length ontbreekt.")
+            return
+        try:
+            length = int(length_header)
+        except ValueError:
+            self._error(HTTPStatus.BAD_REQUEST, "Ongeldige Content-Length.")
+            return
+        if length <= 0:
+            self._error(HTTPStatus.BAD_REQUEST, "Leeg bestand.")
+            return
+        if length > MAX_REFERENCE_BYTES:
+            self.close_connection = True
+            self._error(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "Referentiebestand is groter dan de limiet (5 MB).",
+            )
+            return
+        chunks: list[bytes] = []
+        remaining = length
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    raise ValueError("Upload is onvolledig ontvangen.")
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        reference_path = job.workdir / ("reference.csv" if kind == "sweep" else "reference.json")
+        try:
+            reference_path.write_bytes(b"".join(chunks))
+        except OSError:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon de referentie niet opslaan.")
+            return
+        try:
+            job = server.manager.attach_experiment_reference(job_id, reference_path)
+        except Exception:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Kon het experiment niet starten.")
+            return
+        if job is None:
+            self._error(HTTPStatus.CONFLICT, "Deze taak is al gestart.")
+            return
+        self._send_json(HTTPStatus.OK, public_job(job))
 
     def _handle_eval(self, job_id: str, query: dict[str, list[str]]) -> None:
         server = self._ui()
