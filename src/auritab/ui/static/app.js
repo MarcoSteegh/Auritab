@@ -597,8 +597,9 @@
       if (diagnostic) {
         details.push(`octaaf ${diagnostic.octave_errors}, semitoon ${diagnostic.semitone_errors}`);
       }
-      if (section.offset_metrics) {
-        details.push(`offset-F1 ${formatStat(section.offset_metrics.f1)}`);
+      const offsetMetrics = (report.offset_metrics && report.offset_metrics[tolerance]) || null;
+      if (offsetMetrics) {
+        details.push(`offset-F1 ${formatStat(offsetMetrics.f1)}`);
       } else {
         details.push("geen offset-metricen");
       }

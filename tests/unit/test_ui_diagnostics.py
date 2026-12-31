@@ -25,6 +25,7 @@ def test_parse_onset_tolerances():
 def test_validate_reference_filename():
     assert validate_reference_filename("../../ref.csv") == "ref.csv"
     assert validate_reference_filename("C:\\x\\Mijn Ref.csv") == "Mijn_Ref.csv"
+    assert validate_reference_filename(".hidden.csv") == ".hidden.csv"
     for bad in ("", "ref.txt", "ref", "C:\\x\\ref.txt"):
         with pytest.raises(ValueError):
             validate_reference_filename(bad)

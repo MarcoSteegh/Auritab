@@ -219,7 +219,7 @@ def validate_reference_filename(filename: str) -> str:
         raise ValueError("Bestandsnaam ontbreekt.")
     if Path(raw).suffix.lower() != ".csv":
         raise ValueError("Referentie moet een CSV-bestand zijn (.csv).")
-    stem = re.sub(r"[^\w.-]+", "_", Path(raw).stem, flags=re.UNICODE).strip("._")[:80]
+    stem = re.sub(r"[^\w.-]+", "_", Path(raw).stem, flags=re.UNICODE)[:80]
     return (stem or "reference") + ".csv"
 
 
