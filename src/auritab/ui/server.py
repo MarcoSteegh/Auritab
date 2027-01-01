@@ -44,6 +44,12 @@ from auritab.ui.jobs import (
     validate_experiment_reference_filename,
 )
 from auritab.ui.preview import is_local_host, preview_payload, render_score_preview_html
+from auritab.ui.references import (
+    run_reference_import_csv,
+    run_reference_pdf,
+    run_reference_preview,
+    run_reference_validate_manifest,
+)
 from auritab.util.tuning import parse_tuning
 
 DEFAULT_MAX_UPLOAD_BYTES = 300 * 1024 * 1024
@@ -89,6 +95,23 @@ def _query_value(query: dict[str, list[str]], name: str, default: str) -> str:
     if not values:
         return default
     return values[0]
+
+
+def _parse_int_query(query: dict[str, list[str]], name: str, default: int | None = None) -> int | None:
+    values = query.get(name)
+    if not values or not values[0].strip():
+        return default
+    try:
+        return int(values[0].strip())
+    except ValueError:
+        raise ValueError(f"Ongeldig {name}: {values[0]!r}") from None
+
+
+def _parse_bool_query(query: dict[str, list[str]], name: str, default: bool = False) -> bool:
+    values = query.get(name)
+    if not values or not values[0].strip():
+        return default
+    return values[0].strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _validate_bpm(value: str) -> str:
@@ -254,6 +277,32 @@ class UiHandler(BaseHTTPRequestHandler):
                 self._error(HTTPStatus.FORBIDDEN, "Ongeldige of ontbrekende sessietoken.")
                 return False
         return True
+
+    def _read_body(self, limit: int) -> tuple[bytes | None, HTTPStatus | None, str | None]:
+        """Lees de requestbody (binair) met een Content-Length <= limit."""
+        length_header = self.headers.get("Content-Length")
+        if length_header is None:
+            return None, HTTPStatus.LENGTH_REQUIRED, "Content-Length ontbreekt."
+        try:
+            length = int(length_header)
+        except ValueError:
+            return None, HTTPStatus.BAD_REQUEST, "Ongeldige Content-Length."
+        if length <= 0:
+            return None, HTTPStatus.BAD_REQUEST, "Leeg bestand."
+        if length > limit:
+            # De body blijft ongelezen; sluit de verbinding zodat de resterende
+            # bytes niet als een volgend request worden gelezen.
+            self.close_connection = True
+            return None, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Bestand is groter dan de limiet."
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(65536, remaining))
+            if not chunk:
+                return None, HTTPStatus.BAD_REQUEST, "Upload is onvolledig ontvangen."
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks), None, None
 
     def _serve_job_file(self, job: Job, kind: str) -> Path | None:
         if job.result is None:
@@ -464,6 +513,18 @@ class UiHandler(BaseHTTPRequestHandler):
         if path == "/api/experiments/reference":
             self._handle_experiment_reference(query)
             return
+        if path == "/api/references/pdf":
+            self._handle_reference_pdf(query)
+            return
+        if path == "/api/references/import-csv":
+            self._handle_reference_import_csv(query)
+            return
+        if path == "/api/references/validate-manifest":
+            self._handle_reference_validate_manifest()
+            return
+        if path == "/api/references/preview":
+            self._handle_reference_preview(query)
+            return
         match = _JOB_EVAL_ROUTE.match(path)
         if match:
             self._handle_eval(match.group(1), query)
@@ -642,6 +703,115 @@ class UiHandler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.CONFLICT, "Deze taak is al gestart.")
             return
         self._send_json(HTTPStatus.OK, public_job(job))
+
+    def _handle_reference_pdf(self, query: dict[str, list[str]]) -> None:
+        server = self._ui()
+        body, err_status, err_msg = self._read_body(MAX_REFERENCE_BYTES)
+        if err_status is not None:
+            self._error(err_status, err_msg or "")
+            return
+        if body is None:
+            return
+        try:
+            page = _parse_int_query(query, "page")
+            extract_tab = _parse_bool_query(query, "extract_tab", False)
+            tuning = (_query_value(query, "tuning", "eadgbe") or "eadgbe").strip() or "eadgbe"
+            parse_tuning(tuning)
+            capo = _parse_int_query(query, "capo", 0)
+            max_fret = _parse_int_query(query, "max_fret", 22)
+            if capo is None:
+                capo = 0
+            if max_fret is None:
+                max_fret = 22
+            result = run_reference_pdf(
+                body,
+                page=page,
+                extract_tab=extract_tab,
+                tuning=tuning,
+                capo=capo,
+                max_fret=max_fret,
+                runs_dir=server.runs_dir,
+            )
+        except (ValueError, AuritabError) as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except Exception:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "PDF-inspectie mislukt.")
+            return
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_reference_import_csv(self, query: dict[str, list[str]]) -> None:
+        server = self._ui()
+        body, err_status, err_msg = self._read_body(MAX_REFERENCE_BYTES)
+        if err_status is not None:
+            self._error(err_status, err_msg or "")
+            return
+        if body is None:
+            return
+        try:
+            tuning = (_query_value(query, "tuning", "eadgbe") or "eadgbe").strip() or "eadgbe"
+            parse_tuning(tuning)
+            capo = _parse_int_query(query, "capo", 0)
+            title = _query_value(query, "title", "Untitled reference")
+            fingering_type = _query_value(query, "fingering-type", "unknown")
+            mark_verified = _parse_bool_query(query, "mark_verified", False)
+            if capo is None:
+                capo = 0
+            result = run_reference_import_csv(
+                body,
+                tuning=tuning,
+                capo=capo,
+                title=title,
+                fingering_type=fingering_type,
+                mark_verified=mark_verified,
+                runs_dir=server.runs_dir,
+            )
+        except (ValueError, AuritabError) as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except Exception:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "CSV-import mislukt.")
+            return
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_reference_validate_manifest(self) -> None:
+        body, err_status, err_msg = self._read_body(MAX_REFERENCE_BYTES)
+        if err_status is not None:
+            self._error(err_status, err_msg or "")
+            return
+        if body is None:
+            return
+        try:
+            result = run_reference_validate_manifest(body)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except Exception:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Manifestvalidatie mislukt.")
+            return
+        self._send_json(HTTPStatus.OK, result)
+
+    def _handle_reference_preview(self, query: dict[str, list[str]]) -> None:
+        body, err_status, err_msg = self._read_body(MAX_REFERENCE_BYTES)
+        if err_status is not None:
+            self._error(err_status, err_msg or "")
+            return
+        if body is None:
+            return
+        try:
+            part = _query_value(query, "part", "")
+            part = part.strip() or None
+            events_per_line = _parse_int_query(query, "events_per_line", 8)
+            if events_per_line is None:
+                events_per_line = 8
+            result = run_reference_preview(body, part=part, events_per_line=events_per_line)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except Exception:
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, "Preview mislukt.")
+            return
+        self._send_json(HTTPStatus.OK, result)
 
     def _handle_eval(self, job_id: str, query: dict[str, list[str]]) -> None:
         server = self._ui()

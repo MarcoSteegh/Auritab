@@ -195,7 +195,7 @@ Stdout is **NDJSON**, één object per regel:
 - Exitcodes: `0` ok, `2` ongeldige invoer, `3` model/afhankelijkheid ontbreekt, `4` niet
   geïmplementeerd, `1` overig.
 
-### Lokale webwerkbank (`auritab ui`, UI-1 en UI-2)
+### Lokale webwerkbank (`auritab ui`)
 
 `auritab ui` start een lokale browserwerkbank op `127.0.0.1` met alleen de Python-standaardbibliotheek
 (`http.server.ThreadingHTTPServer`) en statische HTML/CSS/JS; geen Node of extra runtime-dependency.
@@ -212,10 +212,15 @@ Stdout is **NDJSON**, één object per regel:
   maakt een experimenttaak aan die wacht op de referentie) en
   `POST /api/experiments/reference?kind=...&filename=...&job=<id>` (referentie als body; CSV voor
   sweep, JSON voor ablate).
+  De referentietools: `POST /api/references/pdf` (PDF als body; opties `page`, `extract_tab`,
+  `tuning`, `capo`, `max_fret`), `POST /api/references/import-csv` (CSV als body; opties
+  `tuning`, `capo`, `title`, `fingering-type`, `mark_verified`), `POST /api/references/validate-manifest`
+  (manifest als body) en `POST /api/references/preview` (referentie-JSON als body; opties `part`,
+  `events_per_line`).
 - **Veiligheid**: bindt uitsluitend op `127.0.0.1`, controleert de `Host`-header, vereist een
   willekeurige sessietoken (`X-Auritab-Token` of `?token=`), gebruikt eenzelfde-origin CSP, geen
-  CORS, exacte routes zonder padparameters, een uploadlimiet (300 MB; 5 MB voor de referentie-CSV)
-  en downloads alleen uit de taakmap van de job.
+  CORS, exacte routes zonder padparameters, een uploadlimiet (300 MB; 5 MB voor de referentie-CSV
+  en de bestanden van de referentietools) en downloads alleen uit de taakmap van de job.
 - **Geen editor**: er zijn bewust geen bewerk-, opslag- of shell-endpoints. Bewerken gebeurt in
   OxiTab of met `auritab score edit`.
 - **Uitvoering**: elke taak krijgt `<runs-dir>/<job-id>/{input,out,work}` en draait als subproces
@@ -223,10 +228,13 @@ Stdout is **NDJSON**, één object per regel:
   wachtrij; annuleren beëindigt het subproces. Experimenttaken (`sweep`, `ablate`) krijgen hetzelfde
   jobmap en wachten op de referentie; daarna draaien ze als `python -m auritab sweep|ablate ...`
   (geen NDJSON-contract; stdout-regels worden als log-events geretourneerd).
+  De referentietools (`inspect-pdf`, `import-csv`, `validate-manifest`, `preview`) draaien
+  in-process via de bestaande CLI-commando's en schrijven hun outputs naar een unieke map onder
+  `<runs-dir>/_reference/<uuid>`.
   De standaardmap is `~/.auritab/ui-runs`.
-- **Fasering**: UI-1 (nu) = transcriptie, voortgang, resultaat, read-only preview, downloads en
-  `doctor`; UI-2 (nu) = diagnostics-viewer en `eval` (de zichtbare testfuncties: `doctor`,
-  diagnostics, `eval` en de sweep/ablate-experimenten); UI-3b = `sweep`, `ablate` en referentietools.
+- **Fasering**: UI-1 = transcriptie, voortgang, resultaat, read-only preview, downloads en
+  `doctor`; UI-2 = diagnostics-viewer en `eval`; UI-3 = sweep/ablate; UI-3b = de referentietools
+  (inspect-pdf, import-csv, validate-manifest, preview).
   Daarna
   een dunne OxiGuitar-plugin bovenop hetzelfde NDJSON-contract.
 

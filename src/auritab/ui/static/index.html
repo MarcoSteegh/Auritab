@@ -129,6 +129,129 @@
       </form>
     </section>
 
+    <section class="card" id="referenceCard" aria-labelledby="referenceHeading">
+      <div class="card-head">
+        <div>
+          <h2 id="referenceHeading">Referentiedata</h2>
+          <p class="muted">Inspecteer een PDF, importeer een referentie-CSV, valideer een manifest of toon een ASCII-preview.
+            De referentietools draaien in-process; outputs blijven lokaal in de runs-map.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        <label class="field">
+          <span>Stemming</span>
+          <select id="refTuning">
+            <option value="eadgbe">standaard (E A D G B E)</option>
+            <option value="dropd">drop D</option>
+            <option value="eb">Eb-tuning</option>
+            <option value="dstandard">D standard</option>
+            <option value="dropc">drop C</option>
+            <option value="openg">open G</option>
+            <option value="opend">open D</option>
+            <option value="dadgad">DADGAD</option>
+          </select>
+        </label>
+        <label class="field field-narrow">
+          <span>Capo</span>
+          <input id="refCapo" type="number" min="0" max="24" step="1" value="0">
+        </label>
+      </div>
+
+      <form id="refPdfForm" class="eval-form" novalidate>
+        <h3>PDF-inspect</h3>
+        <div class="eval-row">
+          <input type="file" id="refPdfFile" accept=".pdf" hidden>
+          <button type="button" class="secondary" id="refPdfChoose">Kies PDF</button>
+          <span class="muted small" id="refPdfName">Geen bestand gekozen</span>
+        </div>
+        <div class="form-grid">
+          <label class="field field-narrow">
+            <span>pagina (optioneel)</span>
+            <input id="refPdfPage" type="number" min="1" step="1">
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="refPdfExtractTab">
+            <span>Tab-draft extraheren</span>
+          </label>
+          <label class="field field-narrow">
+            <span>Hhoogste fret</span>
+            <input id="refMaxFret" type="number" min="0" step="1" value="22">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="refPdfSubmitBtn">Inspecteren</button>
+          <span class="form-error" id="refPdfError" role="alert"></span>
+        </div>
+        <div id="refPdfResult" hidden></div>
+      </form>
+
+      <form id="refCsvForm" class="eval-form" novalidate>
+        <h3>Import CSV</h3>
+        <div class="eval-row">
+          <input type="file" id="refCsvFile" accept=".csv" hidden>
+          <button type="button" class="secondary" id="refCsvChoose">Kies CSV</button>
+          <span class="muted small" id="refCsvName">Geen bestand gekozen</span>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Titel</span>
+            <input id="refCsvTitle" value="Untitled reference">
+          </label>
+          <label class="field">
+            <span>Fingering-type</span>
+            <input id="refCsvFingeringType" value="unknown">
+          </label>
+          <label class="check-field">
+            <input type="checkbox" id="refCsvMarkVerified">
+            <span>Markeer als geverifieerd</span>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="refCsvSubmitBtn">Importeren</button>
+          <span class="form-error" id="refCsvError" role="alert"></span>
+        </div>
+        <div id="refCsvResult" hidden></div>
+      </form>
+
+      <form id="refManifestForm" class="eval-form" novalidate>
+        <h3>Valideer manifest</h3>
+        <div class="eval-row">
+          <input type="file" id="refManifestFile" accept=".json" hidden>
+          <button type="button" class="secondary" id="refManifestChoose">Kies manifest</button>
+          <span class="muted small" id="refManifestName">Geen bestand gekozen</span>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="refManifestSubmitBtn">Valideren</button>
+          <span class="form-error" id="refManifestError" role="alert"></span>
+        </div>
+        <div id="refManifestResult" hidden></div>
+      </form>
+
+      <form id="refPreviewForm" class="eval-form" novalidate>
+        <h3>Preview</h3>
+        <div class="eval-row">
+          <input type="file" id="refPreviewFile" accept=".json" hidden>
+          <button type="button" class="secondary" id="refPreviewChoose">Kies referentie-JSON</button>
+          <span class="muted small" id="refPreviewName">Geen bestand gekozen</span>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>Part (optioneel)</span>
+            <input id="refPreviewPart" placeholder="alle partijen">
+          </label>
+          <label class="field field-narrow">
+            <span>Gebeurtenissen per regel</span>
+            <input id="refPreviewEventsPerLine" type="number" min="1" step="1" value="8">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" id="refPreviewSubmitBtn">Toon</button>
+          <span class="form-error" id="refPreviewError" role="alert"></span>
+        </div>
+        <div id="refPreviewResult" hidden></div>
+      </form>
+    </section>
+
     <div class="workbench">
       <section class="card jobs-card" aria-labelledby="jobsHeading">
         <div class="card-head">

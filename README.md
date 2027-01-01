@@ -97,7 +97,7 @@ Voorbeeld met machineleesbare voortgang (één JSON-object per regel op stdout):
 die in je browser. De UI gebruikt alleen de Python-standaardbibliotheek en start transcripties als
 subproces via het bestaande `auritab transcribe --progress ndjson`-contract.
 
-Wat de werkbank nu doet (UI-1 en UI-2):
+Wat de werkbank nu doet (UI-1 t/m UI-3b):
 
 - een audiobestand kiezen (max. 300 MB; wav, mp3, flac, m4a, ogg, opus, aiff, aif, mp4, webm, mkv,
   mov, wma) met opties voor stemming, capo, tempo (`auto` of BPM), maatsoort, profiel (`default` of
@@ -118,18 +118,24 @@ Wat de werkbank nu doet (UI-1 en UI-2):
   `ablate` (audio + referentie-JSON). Het audio wordt eerst geüpload (een taak die wacht op de
   referentie); daarna wordt de referentie met het job-id meegegeven. De taken draaien via de bestaande
   CLI-commando's en zijn geen NDJSON-jobs.
+- de **referentietools** via de "Referentiedata"-kaart: PDF-inspect (`/api/references/pdf` met
+  `page`, `extract_tab`, `tuning`, `capo`, `max_fret`), import-csv (`/api/references/import-csv` met
+  `tuning`, `capo`, `title`, `fingering-type`, `mark_verified`), validate-manifest
+  (`/api/references/validate-manifest`) en preview (`/api/references/preview` met `part`,
+  `events_per_line`). De tools hergebruiken de bestaande CLI-commando's in-process; de outputs
+  (PDF-rapport, referentie-JSON) blijven lokaal in een unieke map onder de runs-dir.
 
 De in de werkbank zichtbare "testfuncties" zijn: `doctor` (`/api/doctor`), de
 diagnostics-viewer (per-stage diagnose-bestanden van een taak), `eval` (timing/pitch tegen een
-referentie-CSV) en de sweep/ablate-experimenten. De referentietools volgen in UI-3.
+referentie-CSV), de sweep/ablate-experimenten en de referentietools (PDF-inspect, import-csv,
+validate-manifest, preview).
 
 Bewust **geen editor**: score-editing gebeurt in OxiTab (of via de CLI). De server luistert alleen op
 `127.0.0.1`, controleert de `Host`-header en vereist een sessietoken dat bij het laden van de pagina
 wordt meegegeven. Elke taak krijgt een eigen map onder `--runs-dir` (standaard
 `%USERPROFILE%\.auritab\ui-runs`, met invoer, uitvoer, werkmap en `stderr.log`); die mappen worden
-niet automatisch opgeruimd. Nog niet in de UI: de OxiGuitar-integratie (UI-3
-en latere stappen). Evaluatie zonder scipy geeft in de UI een melding dat de extra `evaluation`
-ontbreekt.
+niet automatisch opgeruimd. Nog niet in de UI: de OxiGuitar-integratie (latere stappen).
+Evaluatie zonder scipy geeft in de UI een melding dat de extra `evaluation` ontbreekt.
 
 ## Wat Auritab (nog) niet doet
 

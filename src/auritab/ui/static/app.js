@@ -22,6 +22,11 @@
     experimentReferenceFile: null,
     experimentBusy: false,
     experimentJobId: null,
+    refPdfFile: null,
+    refCsvFile: null,
+    refManifestFile: null,
+    refPreviewFile: null,
+    referenceBusy: false,
     file: null,
     uploading: false,
     pollTimer: null,
@@ -788,6 +793,235 @@
     }
   }
 
+  function bindReferenceFile(input, chooseId, nameId, stateKey) {
+    $(chooseId).addEventListener("click", () => {
+      input.click();
+    });
+    input.addEventListener("change", () => {
+      state[stateKey] = input.files && input.files.length ? input.files[0] : null;
+      const name = $(nameId);
+      name.textContent = state[stateKey]
+        ? `${state[stateKey].name} (${formatBytes(state[stateKey].size)})`
+        : "Geen bestand gekozen";
+    });
+  }
+
+  function bindReferenceUi() {
+    bindReferenceFile($("refPdfFile"), "refPdfChoose", "refPdfName", "refPdfFile");
+    bindReferenceFile($("refCsvFile"), "refCsvChoose", "refCsvName", "refCsvFile");
+    bindReferenceFile($("refManifestFile"), "refManifestChoose", "refManifestName", "refManifestFile");
+    bindReferenceFile($("refPreviewFile"), "refPreviewChoose", "refPreviewName", "refPreviewFile");
+    $("refPdfForm").addEventListener("submit", submitReferencePdf);
+    $("refCsvForm").addEventListener("submit", submitReferenceImportCsv);
+    $("refManifestForm").addEventListener("submit", submitReferenceManifest);
+    $("refPreviewForm").addEventListener("submit", submitReferencePreview);
+  }
+
+  async function submitReferencePdf(event) {
+    event.preventDefault();
+    if (state.referenceBusy) return;
+    const file = state.refPdfFile;
+    if (!file) {
+      $("refPdfError").textContent = "Kies eerst een PDF-bestand.";
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set("tuning", $("refTuning").value.trim() || "eadgbe");
+    params.set("capo", $("refCapo").value.trim() || "0");
+    params.set("max_fret", $("refMaxFret").value.trim() || "22");
+    const page = $("refPdfPage").value.trim();
+    if (page) params.set("page", page);
+    params.set("extract_tab", $("refPdfExtractTab").checked ? "1" : "0");
+    const button = $("refPdfSubmitBtn");
+    state.referenceBusy = true;
+    button.disabled = true;
+    button.textContent = "Inspecteren...";
+    $("refPdfError").textContent = "";
+    try {
+      const result = await api("/api/references/pdf?" + params.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      renderReferencePdfResult(result);
+    } catch (err) {
+      $("refPdfError").textContent = err.message || String(err);
+    } finally {
+      state.referenceBusy = false;
+      button.disabled = false;
+      button.textContent = "Inspecteren";
+    }
+  }
+
+  async function submitReferenceImportCsv(event) {
+    event.preventDefault();
+    if (state.referenceBusy) return;
+    const file = state.refCsvFile;
+    if (!file) {
+      $("refCsvError").textContent = "Kies eerst een CSV-bestand.";
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set("tuning", $("refTuning").value.trim() || "eadgbe");
+    params.set("capo", $("refCapo").value.trim() || "0");
+    params.set("title", $("refCsvTitle").value.trim() || "Untitled reference");
+    params.set("fingering-type", $("refCsvFingeringType").value.trim() || "unknown");
+    params.set("mark_verified", $("refCsvMarkVerified").checked ? "1" : "0");
+    const button = $("refCsvSubmitBtn");
+    state.referenceBusy = true;
+    button.disabled = true;
+    button.textContent = "Importeren...";
+    $("refCsvError").textContent = "";
+    try {
+      const result = await api("/api/references/import-csv?" + params.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      renderReferenceImportCsvResult(result);
+    } catch (err) {
+      $("refCsvError").textContent = err.message || String(err);
+    } finally {
+      state.referenceBusy = false;
+      button.disabled = false;
+      button.textContent = "Importeren";
+    }
+  }
+
+  async function submitReferenceManifest(event) {
+    event.preventDefault();
+    if (state.referenceBusy) return;
+    const file = state.refManifestFile;
+    if (!file) {
+      $("refManifestError").textContent = "Kies eerst een manifest-bestand.";
+      return;
+    }
+    const button = $("refManifestSubmitBtn");
+    state.referenceBusy = true;
+    button.disabled = true;
+    button.textContent = "Valideren...";
+    $("refManifestError").textContent = "";
+    try {
+      const result = await api("/api/references/validate-manifest", {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      renderReferenceManifestResult(result);
+    } catch (err) {
+      $("refManifestError").textContent = err.message || String(err);
+    } finally {
+      state.referenceBusy = false;
+      button.disabled = false;
+      button.textContent = "Valideren";
+    }
+  }
+
+  async function submitReferencePreview(event) {
+    event.preventDefault();
+    if (state.referenceBusy) return;
+    const file = state.refPreviewFile;
+    if (!file) {
+      $("refPreviewError").textContent = "Kies eerst een referentie-JSON-bestand.";
+      return;
+    }
+    const params = new URLSearchParams();
+    params.set("events_per_line", $("refPreviewEventsPerLine").value.trim() || "8");
+    const part = $("refPreviewPart").value.trim();
+    if (part) params.set("part", part);
+    const button = $("refPreviewSubmitBtn");
+    state.referenceBusy = true;
+    button.disabled = true;
+    button.textContent = "Toon...";
+    $("refPreviewError").textContent = "";
+    try {
+      const result = await api("/api/references/preview?" + params.toString(), {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      renderReferencePreviewResult(result);
+    } catch (err) {
+      $("refPreviewError").textContent = err.message || String(err);
+    } finally {
+      state.referenceBusy = false;
+      button.disabled = false;
+      button.textContent = "Toon";
+    }
+  }
+
+  function renderReferencePdfResult(result) {
+    const container = $("refPdfResult");
+    container.hidden = false;
+    container.replaceChildren();
+    if (!result) {
+      container.append(el("p", "form-error", "Onbekend resultaat."));
+      return;
+    }
+    if (result.output_dir) {
+      container.append(el("div", "", `Outputmap: ${result.output_dir}`));
+    }
+    if (Array.isArray(result.files)) {
+      for (const name of result.files) {
+        container.append(el("div", "", `- ${name}`));
+      }
+    }
+  }
+
+  function renderReferenceImportCsvResult(result) {
+    const container = $("refCsvResult");
+    container.hidden = false;
+    container.replaceChildren();
+    if (!result) {
+      container.append(el("p", "form-error", "Onbekend resultaat."));
+      return;
+    }
+    if (result.output) {
+      container.append(el("div", "", `Output: ${result.output}`));
+    }
+    if (result.event_count !== undefined && result.event_count !== null) {
+      container.append(el("div", "", `Gebeurtenissen: ${result.event_count}`));
+    }
+    if (result.status) {
+      container.append(el("div", "", `Status: ${result.status}`));
+    }
+  }
+
+  function renderReferenceManifestResult(result) {
+    const container = $("refManifestResult");
+    container.hidden = false;
+    container.replaceChildren();
+    if (!result) {
+      container.append(el("p", "form-error", "Onbekend resultaat."));
+      return;
+    }
+    const label = result.valid ? "Manifest geldig" : "Manifest ongeldig";
+    container.append(el("p", "pill pill-muted", label));
+    if (Array.isArray(result.errors) && result.errors.length) {
+      const list = el("ul");
+      for (const error of result.errors) {
+        list.append(el("li", "", error));
+      }
+      container.append(list);
+    }
+    if (result.summary) {
+      container.append(el("div", "", `Samenvatting: ${JSON.stringify(result.summary)}`));
+    }
+  }
+
+  function renderReferencePreviewResult(result) {
+    const container = $("refPreviewResult");
+    container.hidden = false;
+    container.replaceChildren();
+    if (!result) {
+      container.append(el("p", "form-error", "Onbekend resultaat."));
+      return;
+    }
+    if (typeof result.text === "string") {
+      container.append(el("pre", "", result.text));
+    }
+  }
+
   function renderProgress(job) {
     const panel = $("jobProgress");
     const active = job.status === "queued" || job.status === "running";
@@ -1085,6 +1319,7 @@
     $("refreshDoctor").addEventListener("click", loadDoctor);
     bindDiagnosticsUi();
     bindExperimentUi();
+    bindReferenceUi();
     $("togglePreviewBtn").addEventListener("click", () => {
       const job = currentJob();
       if (!job || job.status !== "completed") return;
